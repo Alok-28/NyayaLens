@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import OrderedDict
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -32,7 +33,26 @@ from apps.api.models.schemas import (
 
 logger = logging.getLogger("nyayalens.api.cases")
 
-MOCK_DB: dict[str, CaseResponse] = {}
+
+class _BoundedCaseStore(OrderedDict[str, CaseResponse]):
+    """In-memory case store that drops the oldest cases past ``max_items``.
+
+    Used when PostgreSQL is not configured, so a long-running server does not
+    grow without limit.
+    """
+
+    def __init__(self, max_items: int) -> None:
+        self.max_items = max_items
+        super().__init__()
+
+    def __setitem__(self, key: str, value: CaseResponse) -> None:
+        super().__setitem__(key, value)
+        self.move_to_end(key)
+        while len(self) > self.max_items:
+            self.popitem(last=False)
+
+
+MOCK_DB: _BoundedCaseStore = _BoundedCaseStore(max_items=500)
 
 router = APIRouter(prefix="/cases", tags=["Cases"])
 
@@ -120,10 +140,10 @@ async def get_case(
     settings: Settings = Depends(get_current_settings),
 ):
     """Retrieve a previously analyzed case by its UUID."""
+    if str(case_id) in MOCK_DB:
+        return MOCK_DB[str(case_id)]
     db_engine = getattr(request.app.state, "db_engine", None)
     if not db_engine:
-        if str(case_id) in MOCK_DB:
-            return MOCK_DB[str(case_id)]
         return JSONResponse(
             status_code=404,
             content=ErrorResponse(

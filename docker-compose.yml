@@ -17,6 +17,8 @@ services:
       dockerfile: apps/web/Dockerfile
       args:
         NEXT_PUBLIC_API_URL: http://api:8000
+    environment:
+      PROXY_SECRET: ${PROXY_SECRET:-}
     ports:
       - "3000:3000"
     depends_on:

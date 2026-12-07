@@ -4,6 +4,7 @@ Loads and validates all environment variables at startup.
 """
 
 from functools import lru_cache
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -34,14 +35,14 @@ class Settings(BaseSettings):
     groq_temperature: float = 0.1
     groq_max_tokens: int = 4096
 
-    # --- Pinecone ---
-    pinecone_api_key: str
+    # --- Pinecone (optional: without it, retrieval uses keyword matching) ---
+    pinecone_api_key: str = ""
     pinecone_index: str = "nyayalens-legal"
     pinecone_env: str = "us-east-1-aws"
     pinecone_timeout_seconds: int = 2
 
-    # --- PostgreSQL ---
-    database_url: str
+    # --- PostgreSQL (optional: without it, cases are kept in memory) ---
+    database_url: str = ""
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_timeout: int = 30
@@ -53,6 +54,12 @@ class Settings(BaseSettings):
     # --- Rate Limiting ---
     rate_limit_per_hour: int = 10
 
+    # --- Proxy ---
+    # Shared with the Next.js proxy. When a request carries this secret, the API
+    # trusts its X-Client-IP header, so rate limits apply per visitor rather than
+    # to the proxy's own address. Leave empty to use the connecting address.
+    proxy_secret: str = ""
+
     # --- CORS ---
     cors_origins: str = "http://localhost:3000"
 
@@ -62,13 +69,28 @@ class Settings(BaseSettings):
 
     @property
     def async_database_url(self) -> str:
-        """Ensure the database URL uses asyncpg driver."""
+        """The database URL with the asyncpg driver and asyncpg's query parameters.
+
+        Hosted providers (Neon, Supabase, Render) hand out libpq-style URLs such as
+        ``postgresql://...?sslmode=require&channel_binding=require``. asyncpg takes
+        ``ssl`` instead of ``sslmode`` and rejects ``channel_binding``.
+        """
         url = self.database_url
         if url.startswith("postgresql://"):
-            return url.replace("postgresql://", "postgresql+asyncpg://", 1)
-        if url.startswith("postgres://"):
-            return url.replace("postgres://", "postgresql+asyncpg://", 1)
-        return url
+            url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        elif url.startswith("postgres://"):
+            url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+
+        parts = urlsplit(url)
+        if not parts.query:
+            return url
+        params = []
+        for key, value in parse_qsl(parts.query, keep_blank_values=True):
+            if key == "sslmode":
+                params.append(("ssl", value))
+            elif key != "channel_binding":
+                params.append((key, value))
+        return urlunsplit(parts._replace(query=urlencode(params)))
 
 
 @lru_cache

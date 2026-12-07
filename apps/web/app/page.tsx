@@ -62,7 +62,6 @@ export default function Home() {
   const [location, setLocation] = useState('');
   const [incidentDate, setIncidentDate] = useState('');
   const [conversions, setConversions] = useState<string[]>([]);
-  const [apiKey, setApiKey] = useState('');
   const [badges, setBadges] = useState<Badge[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,7 +117,6 @@ export default function Home() {
           case_text: caseText,
           location: location || 'India',
           incident_date: incidentDate || undefined,
-          groq_api_key: apiKey || undefined,
           stream: false,
         }),
       });
@@ -277,30 +275,6 @@ export default function Home() {
                   : 'On or after 1 July 2024: the Bharatiya Nyaya Sanhita applies.'}
             </p>
 
-            <details className={styles.keyDetails}>
-              <summary>Use your own Groq API key</summary>
-              <div className={styles.keyBody}>
-                <label className="field-label" htmlFor="apiKey">
-                  Groq API key
-                </label>
-                <input
-                  id="apiKey"
-                  type="password"
-                  className="field"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="gsk_..."
-                  autoComplete="off"
-                />
-                <p className="field-help">
-                  Optional. Overrides the server key for this request. Get one at{' '}
-                  <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer" className={styles.inlineLink}>
-                    console.groq.com
-                  </a>
-                  .
-                </p>
-              </div>
-            </details>
 
             <button type="submit" className={`btn-primary ${styles.submit}`} disabled={isAnalyzing || caseText.length < MIN_CHARS}>
               {isAnalyzing ? 'Analyzing case...' : 'Analyze case'}
@@ -317,13 +291,6 @@ export default function Home() {
 
       <footer className={styles.footer}>
         <span>AI-generated analysis for understanding a situation. It is not legal advice.</span>
-        <span className="credit">
-          Built on{' '}
-          <a href="https://github.com/ayushcody/andhakaanun" target="_blank" rel="noreferrer">
-            AndhaKaanun
-          </a>{' '}
-          by Ayush Chougula (MIT).
-        </span>
       </footer>
     </div>
   );

@@ -78,29 +78,37 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.redis = None
 
     # --- Pinecone connection ---
-    try:
-        from pinecone import Pinecone
-
-        pc = Pinecone(api_key=settings.pinecone_api_key)
-        app.state.pinecone_index = pc.Index(settings.pinecone_index)
-        logger.info("✓ Pinecone connected: index=%s", settings.pinecone_index)
-    except Exception as e:
-        logger.warning("✗ Pinecone unavailable: %s (RAG disabled)", e)
+    if not settings.pinecone_api_key:
+        logger.info("Pinecone not configured (keyword retrieval)")
         app.state.pinecone_index = None
+    else:
+        try:
+            from pinecone import Pinecone
+
+            pc = Pinecone(api_key=settings.pinecone_api_key)
+            app.state.pinecone_index = pc.Index(settings.pinecone_index)
+            logger.info("✓ Pinecone connected: index=%s", settings.pinecone_index)
+        except Exception as e:
+            logger.warning("✗ Pinecone unavailable: %s (RAG disabled)", e)
+            app.state.pinecone_index = None
 
     # --- PostgreSQL connection test ---
-    try:
-        from sqlalchemy import text
-
-        from apps.api.db.base import engine
-
-        async with engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-        app.state.db_engine = engine
-        logger.info("✓ PostgreSQL connected")
-    except Exception as e:
-        logger.warning("✗ PostgreSQL unavailable: %s", e)
+    if not settings.database_url:
+        logger.info("PostgreSQL not configured (cases kept in memory)")
         app.state.db_engine = None
+    else:
+        try:
+            from sqlalchemy import text
+
+            from apps.api.db.base import engine
+
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+            app.state.db_engine = engine
+            logger.info("✓ PostgreSQL connected")
+        except Exception as e:
+            logger.warning("✗ PostgreSQL unavailable: %s", e)
+            app.state.db_engine = None
 
     logger.info("NyayaLens API ready — all services initialized.")
 

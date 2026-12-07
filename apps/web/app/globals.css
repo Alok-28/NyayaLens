@@ -280,12 +280,3 @@ textarea.field {
   color: var(--warn);
 }
 
-.credit {
-  font-size: 0.8125rem;
-  color: var(--ink-3);
-}
-
-.credit a {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}

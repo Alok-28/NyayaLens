@@ -1,6 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+// Server-only. Must match PROXY_SECRET on the API, which then trusts X-Client-IP.
+const PROXY_SECRET = process.env.PROXY_SECRET || '';
+
+/**
+ * The visitor's address, so the API can rate-limit per visitor instead of
+ * treating every request as coming from this proxy. Vercel sets request.ip and
+ * x-real-ip; elsewhere the rightmost x-forwarded-for entry is the one added by
+ * the host's own load balancer (entries further left can be set by the client).
+ */
+function clientIp(request: NextRequest): string | undefined {
+  if (request.ip) return request.ip;
+  const realIp = request.headers.get('x-real-ip');
+  if (realIp) return realIp.trim();
+  const forwarded = request.headers.get('x-forwarded-for');
+  if (forwarded) return forwarded.split(',').pop()?.trim() || undefined;
+  return undefined;
+}
+
+function forwardHeaders(request: NextRequest): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const ip = clientIp(request);
+  if (PROXY_SECRET && ip) {
+    headers['X-Proxy-Secret'] = PROXY_SECRET;
+    headers['X-Client-IP'] = ip;
+  }
+  return headers;
+}
 
 export async function POST(
   request: NextRequest,
@@ -21,6 +48,7 @@ export async function POST(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...forwardHeaders(request),
       },
       body: JSON.stringify(body),
     });
@@ -58,7 +86,7 @@ export async function GET(
     const searchParams = request.nextUrl.searchParams.toString();
     const targetUrl = `${API_BASE_URL}/${urlPath}${searchParams ? `?${searchParams}` : ''}`;
     
-    const response = await fetch(targetUrl);
+    const response = await fetch(targetUrl, { headers: forwardHeaders(request) });
     const data = await response.json();
     
     return NextResponse.json(data, { status: response.status });

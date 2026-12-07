@@ -26,7 +26,6 @@ dependencies = [
     # AI / retrieval
     "groq>=0.11.0",
     "pinecone>=5.0.0",
-    "sentence-transformers>=3.3.0",
 
     # Caching
     "redis[hiredis]>=5.2.0",
@@ -37,6 +36,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Vector retrieval with Pinecone: embeds queries locally. Pulls in PyTorch
+# (install the CPU build first). Without it the API uses keyword retrieval.
+embeddings = [
+    "sentence-transformers>=3.3.0",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

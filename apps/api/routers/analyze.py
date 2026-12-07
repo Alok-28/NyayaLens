@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import time
@@ -53,7 +54,20 @@ def _hash_ip(ip: str) -> str:
     return hashlib.sha256(ip.encode()).hexdigest()
 
 
-def _client_ip(request: Request) -> str:
+def _client_ip(request: Request, settings: Settings) -> str:
+    """The visitor's address.
+
+    Browsers reach the API through the Next.js proxy, so the connecting address is
+    the proxy's. The proxy sends the visitor's address in X-Client-IP together with
+    the shared PROXY_SECRET; the header is trusted only when the secret matches, so
+    a direct caller cannot pick its own address to dodge the rate limit.
+    """
+    if settings.proxy_secret:
+        sent = request.headers.get("x-proxy-secret", "")
+        if hmac.compare_digest(sent.encode(), settings.proxy_secret.encode()):
+            forwarded = request.headers.get("x-client-ip", "").strip()
+            if forwarded:
+                return forwarded
     return request.client.host if request.client else "unknown"
 
 
@@ -62,7 +76,7 @@ async def _rate_limited(request: Request, settings: Settings) -> JSONResponse | 
     limiter = get_rate_limiter(
         settings.rate_limit_per_hour, getattr(request.app.state, "redis", None)
     )
-    decision = await limiter.hit(_client_ip(request))
+    decision = await limiter.hit(_client_ip(request, settings))
     if decision.allowed:
         return None
     minutes = max(decision.retry_after // 60, 1)
@@ -138,6 +152,91 @@ def _build_analysis_response(
     )
 
 
+async def _save_case(
+    request: Request,
+    body: CaseRequest,
+    *,
+    case_id: uuid.UUID,
+    jurisdiction: JurisdictionResult,
+    analysis: dict[str, Any],
+    metadata: dict[str, Any],
+    raw_llm_output: str,
+    ip_hash: str,
+    start_time: float,
+) -> uuid.UUID:
+    """Store the case and its analysis; returns the case id.
+
+    Uses PostgreSQL when it is connected. Otherwise, or if the write fails, the
+    case goes to the in-memory store, so the results page can still load it.
+    """
+    db_engine = getattr(request.app.state, "db_engine", None)
+    if db_engine:
+        try:
+            from apps.api.db.base import async_session_factory
+            from apps.api.db.crud import (
+                create_analysis,
+                create_case,
+                create_request_log,
+            )
+
+            async with async_session_factory() as session:
+                case = await create_case(
+                    session,
+                    input_text=body.case_text,
+                    location=body.location,
+                    jurisdiction=jurisdiction_payload(
+                        body.location, jurisdiction, body.incident_date
+                    ),
+                    ip_hash=ip_hash,
+                    status="completed",
+                )
+                await create_analysis(
+                    session,
+                    case_id=case.id,
+                    summary=analysis.get("summary"),
+                    timeline=analysis.get("timeline"),
+                    laws=analysis.get("laws"),
+                    prosecution=analysis.get("prosecution"),
+                    defense=analysis.get("defense"),
+                    consequences=json.dumps(analysis.get("consequences", {})),
+                    missing_info=analysis.get("missing_info"),
+                    confidence_score=analysis.get("confidence_score"),
+                    raw_llm_output=raw_llm_output,
+                )
+                await create_request_log(
+                    session,
+                    case_id=case.id,
+                    latency_ms=int((time.perf_counter() - start_time) * 1000),
+                    rag_latency_ms=metadata["rag_latency_ms"],
+                    llm_latency_ms=metadata["llm_latency_ms"],
+                    token_count=metadata["token_count"],
+                    model_version=metadata["model_version"],
+                )
+                await session.commit()
+                logger.info("✓ Persisted case %s to database", case.id)
+                return case.id
+        except Exception as e:
+            logger.warning("DB persistence failed, keeping case in memory: %s", e)
+
+    from datetime import datetime
+
+    from apps.api.models.schemas import CaseResponse, CaseStatus, JurisdictionInfo
+    from apps.api.routers.cases import MOCK_DB
+
+    MOCK_DB[str(case_id)] = CaseResponse(
+        id=case_id,
+        input_text=body.case_text,
+        location=body.location,
+        jurisdiction=JurisdictionInfo(
+            **jurisdiction_payload(body.location, jurisdiction, body.incident_date)
+        ),
+        status=CaseStatus.COMPLETED,
+        created_at=datetime.utcnow(),
+        analysis=_build_analysis_response(case_id=case_id, analysis=analysis, from_cache=False),
+    )
+    return case_id
+
+
 async def _run_pipeline(
     body: CaseRequest,
     request: Request,
@@ -157,7 +256,7 @@ async def _run_pipeline(
     """
     start_time = time.perf_counter()
     case_id = uuid.uuid4()
-    ip_hash = _hash_ip(request.client.host if request.client else "unknown")
+    ip_hash = _hash_ip(_client_ip(request, settings))
 
     redis_client = getattr(request.app.state, "redis", None)
     pinecone_index = getattr(request.app.state, "pinecone_index", None)
@@ -179,6 +278,20 @@ async def _run_pipeline(
     cached = await cache.get(body.case_text, cache_location)
     if cached:
         metadata["from_cache"] = True
+        # Every analysis gets its own case, so the results page can load it by id.
+        jurisdiction = await detect_jurisdiction(body.case_text, body.location)
+        case_id = await _save_case(
+            request,
+            body,
+            case_id=case_id,
+            jurisdiction=jurisdiction,
+            analysis=cached,
+            metadata=metadata,
+            raw_llm_output=json.dumps(cached),
+            ip_hash=ip_hash,
+            start_time=start_time,
+        )
+        metadata["case_id"] = str(case_id)
         metadata["total_latency_ms"] = int((time.perf_counter() - start_time) * 1000)
         logger.info("Cache HIT — returning cached analysis in %dms", metadata["total_latency_ms"])
         return {
@@ -209,8 +322,6 @@ async def _run_pipeline(
     from apps.api.services.llm_client import LLMClient
 
     llm_client = LLMClient()
-    if body.groq_api_key:
-        llm_client.set_api_key(body.groq_api_key)
 
     reasoning_result = await run_reasoning(
         case_text=body.case_text,
@@ -230,83 +341,18 @@ async def _run_pipeline(
     # ── 5. Cache set ────────────────────────
     await cache.set(body.case_text, cache_location, analysis)
 
-    # ── 6. DB persistence ───────────────────
-    db_engine = getattr(request.app.state, "db_engine", None)
-    if db_engine:
-        try:
-            from apps.api.db.base import async_session_factory
-            from apps.api.db.crud import (
-                create_analysis,
-                create_case,
-                create_request_log,
-            )
-
-            async with async_session_factory() as session:
-                # Create case
-                case = await create_case(
-                    session,
-                    input_text=body.case_text,
-                    location=body.location,
-                    jurisdiction=jurisdiction_payload(
-                        body.location, jurisdiction, body.incident_date
-                    ),
-                    ip_hash=ip_hash,
-                    status="completed",
-                )
-                case_id = case.id
-
-                # Create analysis
-                await create_analysis(
-                    session,
-                    case_id=case_id,
-                    summary=analysis.get("summary"),
-                    timeline=analysis.get("timeline"),
-                    laws=analysis.get("laws"),
-                    prosecution=analysis.get("prosecution"),
-                    defense=analysis.get("defense"),
-                    consequences=json.dumps(analysis.get("consequences", {})),
-                    missing_info=analysis.get("missing_info"),
-                    confidence_score=analysis.get("confidence_score"),
-                    raw_llm_output=reasoning_meta.get("raw_text", json.dumps(analysis)),
-                )
-
-                # Log request
-                metadata["total_latency_ms"] = int((time.perf_counter() - start_time) * 1000)
-                await create_request_log(
-                    session,
-                    case_id=case_id,
-                    latency_ms=metadata["total_latency_ms"],
-                    rag_latency_ms=metadata["rag_latency_ms"],
-                    llm_latency_ms=metadata["llm_latency_ms"],
-                    token_count=metadata["token_count"],
-                    model_version=metadata["model_version"],
-                )
-
-                await session.commit()
-                logger.info("✓ Persisted case %s to database", case_id)
-
-        except Exception as e:
-            logger.warning("DB persistence failed (non-blocking): %s", e)
-    else:
-        from datetime import datetime
-
-        from apps.api.models.schemas import CaseResponse, CaseStatus, JurisdictionInfo
-        from apps.api.routers.cases import MOCK_DB
-
-        response_mock = _build_analysis_response(
-            case_id=case_id, analysis=analysis, from_cache=False
-        )
-        MOCK_DB[str(case_id)] = CaseResponse(
-            id=case_id,
-            input_text=body.case_text,
-            location=body.location,
-            jurisdiction=JurisdictionInfo(
-                **jurisdiction_payload(body.location, jurisdiction, body.incident_date)
-            ),
-            status=CaseStatus.COMPLETED,
-            created_at=datetime.utcnow(),
-            analysis=response_mock,
-        )
+    # ── 6. Persistence ─────────────────────
+    case_id = await _save_case(
+        request,
+        body,
+        case_id=case_id,
+        jurisdiction=jurisdiction,
+        analysis=analysis,
+        metadata=metadata,
+        raw_llm_output=reasoning_meta.get("raw_text", json.dumps(analysis)),
+        ip_hash=ip_hash,
+        start_time=start_time,
+    )
 
     metadata["total_latency_ms"] = int((time.perf_counter() - start_time) * 1000)
     metadata["case_id"] = str(case_id)
@@ -538,7 +584,10 @@ async def refine_case(
         from apps.api.db.crud import get_case_by_id, update_analysis
         from apps.api.routers.cases import MOCK_DB
 
-        if not db_engine:
+        # Cases saved without the database (or when a write failed) live in memory.
+        in_memory = not db_engine or str(case_id) in MOCK_DB
+
+        if in_memory:
             mock_case = MOCK_DB.get(str(case_id))
             if not mock_case:
                 return JSONResponse(
@@ -575,7 +624,7 @@ async def refine_case(
         for answer in body.answers:
             new_text += f"\n- Q: {answer.question}\n- A: {answer.answer}"
 
-        if db_engine:
+        if not in_memory:
             async with async_session_factory() as session:
                 case = await get_case_by_id(session, case_id, load_analysis=False)
                 if case is not None:
@@ -606,8 +655,6 @@ async def refine_case(
         from apps.api.services.llm_client import LLMClient
 
         llm_client = LLMClient()
-        if body.groq_api_key:
-            llm_client.set_api_key(body.groq_api_key)
 
         reasoning_result = await run_reasoning(
             case_text=new_text,
@@ -621,7 +668,7 @@ async def refine_case(
         analysis = reasoning_result["analysis"]
         reasoning_meta = reasoning_result["metadata"]
 
-        if db_engine:
+        if not in_memory:
             async with async_session_factory() as session:
                 await update_analysis(
                     session,
@@ -645,7 +692,7 @@ async def refine_case(
             from_cache=False,
         )
 
-        if not db_engine:
+        if in_memory:
             mock_case = MOCK_DB.get(str(case_id))
             if mock_case:
                 mock_case.analysis = response

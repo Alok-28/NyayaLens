@@ -14,13 +14,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# CPU-only PyTorch first, so sentence-transformers doesn't pull the CUDA build.
+# WITH_EMBEDDINGS=true adds sentence-transformers (and CPU-only PyTorch) for
+# Pinecone vector retrieval. The default image leaves them out: it is several
+# hundred MB smaller, needs far less memory and uses keyword retrieval.
+ARG WITH_EMBEDDINGS=false
+
 RUN pip install --upgrade pip && \
-    pip install torch --index-url https://download.pytorch.org/whl/cpu
+    if [ "$WITH_EMBEDDINGS" = "true" ]; then \
+      pip install torch --index-url https://download.pytorch.org/whl/cpu; \
+    fi
 
 COPY pyproject.toml README.md ./
 COPY apps/api ./apps/api
-RUN pip install .
+RUN if [ "$WITH_EMBEDDINGS" = "true" ]; then pip install ".[embeddings]"; else pip install .; fi
 
 # ── Runtime stage ─────────────────────────────
 FROM python:3.11-slim
@@ -44,4 +50,8 @@ EXPOSE 8000
 # Runs Alembic migrations (when a database is reachable), then the server.
 ENTRYPOINT ["/entrypoint.sh"]
 
-CMD ["gunicorn", "apps.api.main:app", "--workers", "4", "--worker-class", "uvicorn.workers.UvicornWorker", "--bind", "0.0.0.0:8000"]
+# Hosts such as Render and Railway set PORT. Without DATABASE_URL, cases are kept
+# in each worker's memory, so keep WEB_CONCURRENCY=1 unless a database is set.
+ENV PORT=8000 \
+    WEB_CONCURRENCY=1
+CMD ["sh", "-c", "exec gunicorn apps.api.main:app --workers \"$WEB_CONCURRENCY\" --worker-class uvicorn.workers.UvicornWorker --bind \"0.0.0.0:$PORT\" --timeout 120"]

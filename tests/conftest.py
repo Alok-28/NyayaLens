@@ -12,6 +12,8 @@ os.environ.setdefault("PINECONE_API_KEY", "test-pinecone-key")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:1/test")
 # Rate limiting has its own tests; keep it out of the way of the API flow tests.
 os.environ.setdefault("RATE_LIMIT_PER_HOUR", "0")
+# Keep a developer's local .env from changing how client addresses are read.
+os.environ.setdefault("PROXY_SECRET", "")
 
 import pytest
 

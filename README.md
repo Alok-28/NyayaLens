@@ -41,7 +41,7 @@ On 1 July 2024 the Bharatiya Nyaya Sanhita (BNS) replaced the Indian Penal Code 
 - **Knows what isn't law yet.** BNS 106(2), the 10-year hit-and-run clause, was never brought into force. It is marked as such, deprioritised, and the model is told not to apply it.
 - **IPC → BNS converter.** A searchable table of about 100 sections at `/convert`, with notes on what changed and the punishment for every section the analyzer can cite.
 - **Asks for missing facts.** The model's `missing_info` becomes follow-up questions. The answers are added to the narrative and the case is analyzed again.
-- **Rate limited.** Analyses are capped per client per hour (`RATE_LIMIT_PER_HOUR`). Counts are kept in Redis when it is available and in memory otherwise. Clients are identified by a hash of their IP address.
+- **Rate limited.** Analyses are capped per client per hour (`RATE_LIMIT_PER_HOUR`). Counts are kept in Redis when it is available and in memory otherwise. Clients are identified by a hash of their IP address, which the Next.js proxy passes on with a shared secret (`PROXY_SECRET`).
 - **Degrades instead of failing.** Redis, Pinecone and PostgreSQL are all optional.
 
 ## How it works
@@ -93,7 +93,6 @@ Prerequisites: Python 3.11+, Node.js 18+, a [Groq API key](https://console.groq.
 ```bash
 cp .env.example .env          # add GROQ_API_KEY
 python3 -m venv .venv && source .venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cpu   # Linux: avoids the CUDA build
 pip install -e ".[dev]"
 uvicorn apps.api.main:app --reload --port 8000
 ```
@@ -106,16 +105,18 @@ Open <http://localhost:3000>. Click **Hit and run**, **Online fraud** or **Old I
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `GROQ_API_KEY` | | Required. The form can also send a per-request key. |
+| `GROQ_API_KEY` | | Required. |
 | `GROQ_MODEL_PRIMARY` / `GROQ_MODEL_FALLBACK` | `openai/gpt-oss-120b` / `openai/gpt-oss-20b` | |
-| `PINECONE_API_KEY` | | Must be set but can be a placeholder; retrieval then uses keywords. |
+| `PINECONE_API_KEY` | | Optional. Empty means keyword retrieval. Vector retrieval also needs `pip install -e ".[embeddings]"`. |
 | `PINECONE_INDEX` | `nyayalens-legal` | 384 dimensions, cosine. |
-| `DATABASE_URL` | | Must be set; the database need not be running (cases are then kept in memory). |
+| `DATABASE_URL` | | Optional. Empty or unreachable means cases are kept in memory (the latest 500). Neon/Supabase URLs with `sslmode=require` work as given. |
 | `REDIS_URL` | `redis://localhost:6379/0` | Caching and shared rate-limit counts. |
 | `RATE_LIMIT_PER_HOUR` | `10` | Analyses plus refinements per client per hour. `0` disables. |
 | `CORS_ORIGINS` | `http://localhost:3000` | |
+| `PROXY_SECRET` | | Set the same random value on the API and the web app, so rate limits apply per visitor. |
+| `WEB_CONCURRENCY` | `1` | Docker image only: gunicorn workers. Raise it only with a database, since in-memory cases are per worker. |
 
-To build the Pinecone index from the bundled dataset, run `PYTHONPATH=. python packages/legal-data/embed_laws.py`. The `docker compose up --build` command runs everything.
+To build the Pinecone index from the bundled dataset, install the extra (`pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -e ".[embeddings]"`), then run `PYTHONPATH=. python packages/legal-data/embed_laws.py`. Build the API image with `--build-arg WITH_EMBEDDINGS=true` to use it in Docker. The `docker compose up --build` command runs everything.
 
 ## Tests and checks
 
@@ -130,7 +131,7 @@ cd apps/web && npx tsc --noEmit && npm run lint && npm run build
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/analyze-case` | Body: `case_text`, `location`, optional `incident_date` (YYYY-MM-DD), `groq_api_key`, `stream`. |
+| `POST` | `/analyze-case` | Body: `case_text`, `location`, optional `incident_date` (YYYY-MM-DD), `stream`. |
 | `POST` | `/detect-jurisdiction` | Live badges plus IPC → BNS notes for `{ "text": "..." }`. |
 | `POST` | `/cases/{id}/refine` | Adds follow-up answers and re-runs the analysis. |
 | `GET` | `/cases/{id}`, `/cases` | Stored cases. `jurisdiction.code` is `BNS` or `IPC`. |

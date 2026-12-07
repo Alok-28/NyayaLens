@@ -203,29 +203,6 @@
   }
 }
 
-.keyDetails {
-  margin-top: 1.25rem;
-  border-top: 1px solid var(--line);
-  padding-top: 1rem;
-}
-
-.keyDetails summary {
-  font-size: 0.875rem;
-  color: var(--ink-2);
-  cursor: pointer;
-  list-style-position: inside;
-}
-
-.keyBody {
-  margin-top: 0.9rem;
-}
-
-.inlineLink {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
 .submit {
   margin-top: 1.5rem;
   width: 100%;

@@ -74,10 +74,6 @@ class CaseRequest(BaseModel):
         default=False,
         description="If true, response is streamed via SSE.",
     )
-    groq_api_key: str | None = Field(
-        default=None,
-        description="Optional Groq API key from the frontend to bypass system settings.",
-    )
 
     @field_validator("incident_date")
     @classmethod
@@ -116,10 +112,6 @@ class RefineRequest(BaseModel):
     """POST /cases/{case_id}/refine request body."""
 
     answers: list[RefineAnswer]
-    groq_api_key: str | None = Field(
-        default=None,
-        description="Optional Groq API key from the frontend to bypass system settings.",
-    )
 
 
 # ──────────────────────────────────────────────

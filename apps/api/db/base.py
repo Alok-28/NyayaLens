@@ -24,8 +24,12 @@ class Base(DeclarativeBase):
 def _build_engine():
     """Create the async engine from settings."""
     settings = get_settings()
+    # Without DATABASE_URL the engine is never used (main.py skips the database),
+    # but modules import it, so it is built against a placeholder URL. Creating an
+    # engine does not open a connection.
+    url = settings.async_database_url or "postgresql+asyncpg://unconfigured@localhost:1/none"
     return create_async_engine(
-        settings.async_database_url,
+        url,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout,

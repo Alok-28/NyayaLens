@@ -29,11 +29,6 @@ class LLMClient:
         self._settings = settings or get_settings()
         self._client = None
 
-    def set_api_key(self, api_key: str):
-        """Override the default API key (forces re-init)."""
-        self._settings.groq_api_key = api_key
-        self._client = None
-
     def _get_client(self):
         """Lazy-initialize the Groq async client."""
         if self._client is None:
