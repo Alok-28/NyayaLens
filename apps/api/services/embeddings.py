@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-logger = logging.getLogger("andhakaanun.embeddings")
+logger = logging.getLogger("nyayalens.embeddings")
 
 # Model name — matches PRD Section 3.2
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"

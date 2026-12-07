@@ -1,11 +1,11 @@
 [project]
-name = "andhakaanun"
-version = "2.0.0"
-description = "AI-powered legal analysis engine for Indian law"
+name = "nyayalens"
+version = "3.0.0"
+description = "BNS-aware legal analysis engine for Indian law"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "Ayush Chougula" }]
+authors = [{ name = "NyayaLens contributors" }, { name = "Ayush Chougula (original AndhaKaanun)" }]
 
 # ── Backend Dependencies ──────────────────────
 dependencies = [

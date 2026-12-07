@@ -1,5 +1,5 @@
 """
-AndhaKaanun API — Main Application Entry Point
+NyayaLens API — Main Application Entry Point
 
 Production-grade FastAPI application with:
 - Async lifespan management for service connections
@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 
 from apps.api.config import get_settings
 from apps.api.models.schemas import ErrorCode, ErrorDetail, ErrorResponse
-from apps.api.routers import analyze, cases, system
+from apps.api.routers import analyze, cases, lookup, system
 
 # ──────────────────────────────────────────────
 # Logging Setup
@@ -36,7 +36,7 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
     handlers=[logging.StreamHandler(sys.stdout)],
 )
-logger = logging.getLogger("andhakaanun")
+logger = logging.getLogger("nyayalens")
 
 
 # ──────────────────────────────────────────────
@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
     settings = get_settings()
     logger.info(
-        "Starting AndhaKaanun API v%s [env=%s]",
+        "Starting NyayaLens API v%s [env=%s]",
         settings.app_version,
         settings.environment,
     )
@@ -102,12 +102,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning("✗ PostgreSQL unavailable: %s", e)
         app.state.db_engine = None
 
-    logger.info("AndhaKaanun API ready — all services initialized.")
+    logger.info("NyayaLens API ready — all services initialized.")
 
     yield  # ← Application runs here
 
     # --- Shutdown ---
-    logger.info("Shutting down AndhaKaanun API...")
+    logger.info("Shutting down NyayaLens API...")
 
     if getattr(app.state, "db_engine", None):
         await app.state.db_engine.dispose()
@@ -210,6 +210,7 @@ def create_app() -> FastAPI:
     app.include_router(system.router)
     app.include_router(analyze.router)
     app.include_router(cases.router)
+    app.include_router(lookup.router)
 
     return app
 

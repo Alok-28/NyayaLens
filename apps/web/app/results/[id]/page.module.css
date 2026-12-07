@@ -4,28 +4,6 @@
   padding: 0 2rem;
 }
 
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 64px;
-  border-bottom: 1px solid var(--line);
-}
-
-.newLink {
-  font-size: 0.875rem;
-  color: var(--ink-2);
-  padding: 0.35rem 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  transition: border-color 0.2s, color 0.2s;
-}
-
-.newLink:hover {
-  color: var(--ink);
-  border-color: var(--line-strong);
-}
-
 .main {
   padding: 2.75rem 0 3rem;
 }
@@ -473,4 +451,89 @@
     flex-direction: column;
     align-items: stretch;
   }
+}
+
+/* BNS additions */
+
+.meta .codeNew {
+  color: var(--accent);
+  border-color: transparent;
+  background: var(--accent-soft);
+  font-weight: 560;
+}
+
+.meta .codeOld {
+  color: var(--warn);
+  border-color: transparent;
+  background: var(--warn-soft);
+  font-weight: 560;
+}
+
+.codeBanner {
+  margin-top: 1rem;
+  font-size: 0.9rem;
+  color: var(--ink-2);
+  padding: 0.75rem 0.9rem;
+  background: var(--warn-soft);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-control);
+  max-width: 75ch;
+}
+
+.conversionNote {
+  margin-top: 0.75rem;
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+
+.lawCodes {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.lawOff {
+  border-style: dashed;
+  border-color: var(--warn);
+}
+
+.lawWarn {
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 560;
+  color: var(--warn);
+}
+
+.lawFacts {
+  margin-top: 0.75rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.5rem 1rem;
+}
+
+.lawFacts dt {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.lawFacts dd {
+  font-size: 0.85rem;
+  color: var(--ink);
+}
+
+.lawChange {
+  margin-top: 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+.lawCorrected {
+  margin-top: 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+  font-style: italic;
 }

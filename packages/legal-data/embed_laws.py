@@ -41,6 +41,7 @@ def prepare_chunk(section: dict) -> str:
         f"ACT: {section['act']}\n"
         f"SECTION: {section['number']} - {section['title']}\n"
         f"DOMAIN: {section['domain']}\n"
+        f"REPLACES: {section.get('replaces', '')}\n"
         f"TEXT: {section['full_text']}\n"
         f"SIMPLIFIED: {section.get('simplified_explanation', section.get('simplified', ''))}\n"
         f"KEYWORDS: {', '.join(section.get('trigger_keywords', section.get('keywords', [])))}"
@@ -63,6 +64,8 @@ def build_metadata(section: dict) -> dict:
         "max_punishment": section.get("max_punishment", ""),
         "bailable": section.get("bailable", False),
         "cognizable": section.get("cognizable", False),
+        "replaces": section.get("replaces", ""),
+        "in_force": section.get("in_force", True),
     }
 
 
@@ -82,11 +85,11 @@ async def run_pipeline(data_path: str, batch_size: int = 64):
         logger.error("Data file not found: %s", data_path)
         logger.info("Using fallback store data for demo...")
 
-        # Use the fallback store as seed data
-        from apps.api.services.fallback_store import FALLBACK_LAWS
+        # Use the bundled catalog as seed data
+        from apps.api.services.law_catalog import all_laws
 
         sections = []
-        for law in FALLBACK_LAWS.values():
+        for law in all_laws().values():
             sections.append(
                 {
                     "section_id": law.section_id,

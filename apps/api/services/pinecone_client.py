@@ -9,7 +9,7 @@ import functools
 import logging
 from typing import Any
 
-logger = logging.getLogger("andhakaanun.pinecone")
+logger = logging.getLogger("nyayalens.pinecone")
 
 
 class PineconeClient:

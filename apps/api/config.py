@@ -1,5 +1,5 @@
 """
-AndhaKaanun API — Environment Configuration
+NyayaLens API — Environment Configuration
 Loads and validates all environment variables at startup.
 """
 
@@ -19,8 +19,8 @@ class Settings(BaseSettings):
     )
 
     # --- Application ---
-    app_name: str = "AndhaKaanun LegalAI"
-    app_version: str = "2.0.0"
+    app_name: str = "NyayaLens"
+    app_version: str = "3.0.0"
     debug: bool = False
     environment: str = "development"  # development | staging | production
 
@@ -36,7 +36,7 @@ class Settings(BaseSettings):
 
     # --- Pinecone ---
     pinecone_api_key: str
-    pinecone_index: str = "andhakaanun-legal"
+    pinecone_index: str = "nyayalens-legal"
     pinecone_env: str = "us-east-1-aws"
     pinecone_timeout_seconds: int = 2
 

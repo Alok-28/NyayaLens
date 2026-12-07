@@ -5,8 +5,9 @@ Matches PRD Section 6 — API Contract.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -61,6 +62,14 @@ class CaseRequest(BaseModel):
         description="Location/state where the incident occurred.",
         examples=["Pune", "Maharashtra"],
     )
+    incident_date: date | None = Field(
+        default=None,
+        description=(
+            "Date of the incident. Offences before 1 July 2024 are analysed under the IPC, "
+            "later ones under the BNS."
+        ),
+        examples=["2025-03-12"],
+    )
     stream: bool = Field(
         default=False,
         description="If true, response is streamed via SSE.",
@@ -69,6 +78,13 @@ class CaseRequest(BaseModel):
         default=None,
         description="Optional Groq API key from the frontend to bypass system settings.",
     )
+
+    @field_validator("incident_date")
+    @classmethod
+    def validate_incident_date(cls, v: date | None) -> date | None:
+        if v is not None and v > date.today():
+            raise ValueError("Incident date cannot be in the future.")
+        return v
 
     @field_validator("case_text")
     @classmethod
@@ -112,13 +128,48 @@ class RefineRequest(BaseModel):
 
 
 class LawDetail(BaseModel):
-    """Single applicable law entry."""
+    """Single applicable law entry.
 
-    section: str = Field(..., examples=["IPC 279"])
-    title: str = Field(..., examples=["Rash driving on public way"])
+    ``section`` to ``applies_because`` come from the model; the remaining
+    fields are copied from the bundled dataset by the hallucination guard.
+    """
+
+    section: str = Field(..., examples=["BNS 281"])
+    title: str = Field(..., examples=["Rash driving or riding on a public way"])
     explanation: str
     applies_because: str
     similarity_score: float = Field(..., ge=0.0, le=1.0)
+    section_id: str | None = None
+    act: str | None = None
+    replaces: str | None = Field(default=None, examples=["IPC 279"])
+    max_punishment: str | None = None
+    bailable: bool | None = None
+    cognizable: bool | None = None
+    in_force: bool = True
+    change_note: str | None = None
+    cited_as: str | None = Field(
+        default=None, description="How the model wrote the section, if it was corrected."
+    )
+
+    @classmethod
+    def from_dict(cls, law: dict[str, Any]) -> LawDetail:
+        """Build from a stored or freshly validated law dict, tolerating gaps."""
+        return cls(
+            section=law.get("section", "Unknown"),
+            title=law.get("title", ""),
+            explanation=law.get("explanation", ""),
+            applies_because=law.get("applies_because", ""),
+            similarity_score=min(max(float(law.get("similarity_score", 0.5)), 0.0), 1.0),
+            section_id=law.get("section_id"),
+            act=law.get("act"),
+            replaces=law.get("replaces"),
+            max_punishment=law.get("max_punishment"),
+            bailable=law.get("bailable"),
+            cognizable=law.get("cognizable"),
+            in_force=law.get("in_force", True),
+            change_note=law.get("change_note"),
+            cited_as=law.get("cited_as"),
+        )
 
 
 class ProsecutionDetail(BaseModel):
@@ -151,6 +202,12 @@ class JurisdictionInfo(BaseModel):
     country: str = "India"
     state: str | None = None
     domain: list[str] = Field(default_factory=list)
+    code: str = Field(default="BNS", description="BNS, or IPC for incidents before 1 July 2024.")
+    incident_date: date | None = None
+    ipc_conversions: list[str] = Field(
+        default_factory=list,
+        description='IPC sections named in the narrative, e.g. "IPC 420 → BNS 318(4)".',
+    )
 
 
 # ──────────────────────────────────────────────
@@ -248,3 +305,49 @@ class HealthResponse(BaseModel):
     version: str
     services: dict[str, ServiceHealth]
     uptime_seconds: float
+
+
+# ──────────────────────────────────────────────
+# Law lookup (IPC ↔ BNS converter)
+# ──────────────────────────────────────────────
+
+
+class ConversionRow(BaseModel):
+    """One row of the IPC ↔ BNS correspondence table."""
+
+    ipc: str | None
+    bns: str | None
+    title: str
+    note: str = ""
+    section_id: str | None = Field(
+        default=None, description="Set when the BNS section is in the citable dataset."
+    )
+
+
+class LawRecordOut(BaseModel):
+    """A section from the bundled dataset."""
+
+    section_id: str
+    label: str
+    act: str
+    act_name: str
+    number: str
+    title: str
+    full_text: str
+    simplified: str
+    domain: str
+    max_punishment: str
+    bailable: bool
+    cognizable: bool
+    replaces: str
+    in_force: bool
+    change_note: str
+
+
+class ConvertResponse(BaseModel):
+    """GET /convert response."""
+
+    query: str
+    direction: str  # "ipc_to_bns" | "bns_to_ipc"
+    matches: list[ConversionRow]
+    laws: list[LawRecordOut]

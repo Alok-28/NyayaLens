@@ -1,10 +1,9 @@
 """
 Jurisdiction Engine — Two-pass legal domain detection.
 
-Pass 1: Keyword map + regex pattern matching (fast, deterministic)
-Pass 2: Entity extraction fallback for unmatched cases
-
-Matches PRD §4.1 and §4.2 exactly.
+Pass 1: Keywords from laws.json (whole-word) + explicit section references.
+        Old IPC references are translated to their BNS equivalents.
+Pass 2: Entity-signal fallback for narratives with no offence keywords.
 """
 
 from __future__ import annotations
@@ -12,8 +11,20 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import TypedDict
 
-logger = logging.getLogger("andhakaanun.jurisdiction")
+from apps.api.services.law_catalog import (
+    all_laws,
+    bns_law_for_ipc,
+    get_law,
+    ipc_to_bns,
+    keyword_pattern,
+    mentions_any,
+    section_key,
+)
+
+logger = logging.getLogger("nyayalens.jurisdiction")
 
 
 # ──────────────────────────────────────────────
@@ -31,159 +42,42 @@ class JurisdictionResult:
     location: str | None = None
     method: str = "none"  # "keyword" | "ner" | "combined"
     raw_matches: dict[str, list[str]] = field(default_factory=dict)
+    explicit_sections: list[str] = field(default_factory=list)
+    ipc_conversions: list[str] = field(default_factory=list)
 
 
 # ──────────────────────────────────────────────
-# Pass 1 — Keyword Map (PRD §4.1)
+# Pass 1 — Keyword index (built from laws.json)
 # ──────────────────────────────────────────────
 
-KEYWORD_MAP: dict[str, list[str]] = {
-    # Criminal — Traffic
-    "rash driving": ["IPC_279", "MVA_184"],
-    "reckless driving": ["IPC_279", "MVA_184"],
-    "negligent driving": ["IPC_279", "MVA_184"],
-    "speeding": ["IPC_279", "MVA_184"],
-    "over speed": ["IPC_279", "MVA_184"],
-    "dangerous driving": ["MVA_184", "IPC_279"],
-    "road accident": ["IPC_279", "IPC_304A", "MVA_184"],
-    "hit and run": ["IPC_279", "IPC_304A", "IPC_338"],
-    "negligent death": ["IPC_304A"],
-    "death by negligence": ["IPC_304A"],
-    "fatal accident": ["IPC_304A", "IPC_279"],
-    "pedestrian killed": ["IPC_304A", "IPC_279"],
-    "drunk driving": ["MVA_185", "IPC_279"],
-    "drunken driving": ["MVA_185", "IPC_279"],
-    "driving under influence": ["MVA_185"],
-    "intoxicated driving": ["MVA_185"],
-    # Criminal — Violence
-    "murder": ["IPC_302"],
-    "killed intentionally": ["IPC_302"],
-    "homicide": ["IPC_302", "IPC_304A"],
-    "attempt to murder": ["IPC_307"],
-    "attempted murder": ["IPC_307"],
-    "tried to kill": ["IPC_307"],
-    "assault": ["IPC_351", "IPC_352"],
-    "attack": ["IPC_351", "IPC_352"],
-    "beaten": ["IPC_351", "IPC_323"],
-    "beat up": ["IPC_351", "IPC_323"],
-    "punched": ["IPC_351", "IPC_323"],
-    "slapped": ["IPC_351", "IPC_323"],
-    "stabbed": ["IPC_307", "IPC_324"],
-    "grievous hurt": ["IPC_338", "IPC_325"],
-    "serious injury": ["IPC_338", "IPC_325"],
-    # Criminal — Property
-    "theft": ["IPC_378", "IPC_379"],
-    "stolen": ["IPC_378", "IPC_379"],
-    "stole": ["IPC_378", "IPC_379"],
-    "robbery": ["IPC_392", "IPC_378"],
-    "burglary": ["IPC_445", "IPC_457"],
-    "trespass": ["IPC_441", "IPC_447"],
-    "pickpocket": ["IPC_378"],
-    "shoplifting": ["IPC_378"],
-    # Criminal — Fraud
-    "cheating": ["IPC_420"],
-    "fraud": ["IPC_420"],
-    "scam": ["IPC_420"],
-    "deceived": ["IPC_420"],
-    "conned": ["IPC_420"],
-    "forgery": ["IPC_463", "IPC_465"],
-    "counterfeit": ["IPC_463", "IPC_489A"],
-    "criminal breach of trust": ["IPC_405", "IPC_406"],
-    "embezzlement": ["IPC_405", "IPC_406"],
-    "misappropriation": ["IPC_403"],
-    # Criminal — Defamation
-    "defamation": ["IPC_499", "IPC_500"],
-    "defamed": ["IPC_499", "IPC_500"],
-    "slander": ["IPC_499"],
-    "libel": ["IPC_499"],
-    # Criminal — Kidnapping
-    "kidnapping": ["IPC_359", "IPC_363"],
-    "abduction": ["IPC_362", "IPC_366"],
-    "kidnapped": ["IPC_359", "IPC_363"],
-    # Criminal — Sexual Offences
-    "rape": ["IPC_375", "IPC_376"],
-    "sexual assault": ["IPC_354", "IPC_375"],
-    "molestation": ["IPC_354"],
-    "eve teasing": ["IPC_354", "IPC_509"],
-    "outraging modesty": ["IPC_354"],
-    "voyeurism": ["IPC_354C"],
-    "stalking": ["IPC_354D"],
-    # Cyber
-    "hacking": ["IT_66", "IT_43"],
-    "hacked": ["IT_66", "IT_43"],
-    "data breach": ["IT_43A", "IT_72A"],
-    "data leak": ["IT_43A"],
-    "cyberbullying": ["IT_66A"],
-    "online abuse": ["IT_66A"],
-    "cyber crime": ["IT_66", "IT_43"],
-    "phishing": ["IT_66", "IT_66C"],
-    "identity theft": ["IT_66C"],
-    "unauthorized access": ["IT_66", "IT_43"],
-    "computer virus": ["IT_43"],
-    "website hacked": ["IT_66", "IT_43"],
-    "online fraud": ["IT_66", "IPC_420"],
-    "social media abuse": ["IT_66A"],
-    # Domestic
-    "domestic violence": ["PWDVA_2005", "IPC_498A"],
-    "dowry": ["IPC_498A", "IPC_304B"],
-    "dowry harassment": ["IPC_498A"],
-    "dowry death": ["IPC_304B"],
-    "cruelty by husband": ["IPC_498A"],
-    "wife beating": ["IPC_498A", "PWDVA_2005"],
-    "marital cruelty": ["IPC_498A"],
-    "domestic abuse": ["PWDVA_2005", "IPC_498A"],
-    # Consumer
-    "consumer complaint": ["CPA_2019"],
-    "defective product": ["CPA_2019"],
-    "unfair trade": ["CPA_2019"],
-    "misleading advertisement": ["CPA_2019"],
-    # Property / Civil
-    "property dispute": ["TPA_1882"],
-    "land dispute": ["TPA_1882"],
-    "encroachment": ["IPC_441", "TPA_1882"],
-    "illegal possession": ["TPA_1882"],
-    "eviction": ["TPA_1882"],
-    # Corruption
-    "bribery": ["PCA_1988"],
-    "corruption": ["PCA_1988"],
-    "government fraud": ["PCA_1988", "IPC_420"],
-}
+
+@lru_cache(maxsize=1)
+def keyword_index() -> dict[str, list[str]]:
+    """keyword → section ids, derived from the dataset so it never drifts."""
+    index: dict[str, list[str]] = {}
+    for law in all_laws().values():
+        for kw in law.keywords:
+            index.setdefault(kw, []).append(law.section_id)
+    return index
 
 
-# ──────────────────────────────────────────────
-# Regex Patterns (PRD §4.1)
-# ──────────────────────────────────────────────
+# Explicit references such as "IPC 420", "BNS 318(4)", "section 66C IT Act".
+_SUB = r"(?:\s*\(\s*\d+\s*\))?(?:\s*\(\s*[a-z]\s*\))?"
+EXPLICIT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("BNS", re.compile(r"\bBNS\s*(?:section\s*|s\.\s*)?(\d{1,3}[A-Z]?" + _SUB + ")", re.I)),
+    ("IPC", re.compile(r"\bIPC\s*(?:section\s*|s\.\s*)?(\d{1,3}[A-Z]{0,2})\b", re.I)),
+    ("IT", re.compile(r"\bIT\s+(?:Act\s+)?(?:section\s+)?(\d{2}[A-Z]?)\b")),
+    ("MVA", re.compile(r"\bMVA?\s+(?:section\s+)?(\d{1,3})\b", re.I)),
+]
+SECTION_PATTERN = re.compile(r"\b(?:section|sec\.?|u/s)\s*(\d{1,3}[A-Z]{0,2}" + _SUB + ")", re.I)
 
-SECTION_PATTERN = re.compile(r"\bsection\s+(\d+[A-Za-z]?)\b", re.IGNORECASE)
-IPC_PATTERN = re.compile(r"\bIPC\s+(\d+[A-Za-z]?)\b", re.IGNORECASE)
-CRPC_PATTERN = re.compile(r"\bCrPC\s+(\d+[A-Za-z]?)\b", re.IGNORECASE)
-IT_ACT_PATTERN = re.compile(r"\bIT\s+(?:Act\s+)?(?:Section\s+)?(\d+[A-Za-z]?)\b", re.IGNORECASE)
-MVA_PATTERN = re.compile(r"\bMVA?\s+(?:Section\s+)?(\d+[A-Za-z]?)\b", re.IGNORECASE)
-
-# Domain mapping from act prefix
+# Kept for API compatibility; the detection itself reads the dataset.
 ACT_DOMAIN_MAP: dict[str, str] = {
+    "BNS": "criminal",
     "IPC": "criminal",
-    "CrPC": "criminal",
     "IT": "cyber",
-    "IT_Act": "cyber",
     "MVA": "traffic_criminal",
-    "CPA": "consumer",
-    "TPA": "property",
-    "PCA": "criminal",
     "PWDVA": "domestic",
-}
-
-# Section → Domain override (some IPC sections belong to specific domains)
-SECTION_DOMAIN_OVERRIDES: dict[str, str] = {
-    "IPC_279": "traffic_criminal",
-    "IPC_304A": "traffic_criminal",
-    "IPC_337": "traffic_criminal",
-    "IPC_338": "traffic_criminal",
-    "IPC_498A": "domestic",
-    "IPC_304B": "domestic",
-    "IPC_354": "criminal",
-    "IPC_375": "criminal",
-    "IPC_376": "criminal",
 }
 
 
@@ -240,80 +134,105 @@ def compute_input_confidence(
 # ──────────────────────────────────────────────
 
 
-def _keyword_pass(case_text: str) -> tuple[set[str], set[str], int, dict[str, list[str]]]:
+def _resolve_reference(act: str, number: str) -> tuple[str | None, str]:
+    """Map an explicit reference to a citable section id and a display note."""
+    key = section_key(f"{act} {number}")
+    if not key:
+        return None, ""
+    if act == "IPC":
+        law = bns_law_for_ipc(number)
+        rows = ipc_to_bns(number)
+        if law:
+            return law.section_id, f"{key} → {law.label}"
+        if rows and rows[0].get("bns"):
+            return None, f"{key} → BNS {rows[0]['bns']}"
+        if rows:
+            return None, f"{key} has no BNS equivalent"
+        return None, ""
+    law = get_law(key)
+    if law is None and "(" in key:
+        # "BNS 125(b)" → the dataset stores "BNS 125" with both clauses.
+        law = get_law(re.sub(r"\([a-z]\)$", "", key))
+    return (law.section_id, key) if law else (None, key)
+
+
+def _keyword_pass(
+    case_text: str,
+) -> tuple[set[str], set[str], int, dict[str, list[str]], set[str], list[str]]:
     """
     Deterministic keyword and regex-based detection.
 
     Returns:
-        (matched_sections, detected_domains, match_count, raw_matches)
+        (matched_sections, detected_domains, match_count, raw_matches,
+         explicit_sections, conversions)
     """
-    text_lower = case_text.lower()
+    laws = all_laws()
     matched_sections: set[str] = set()
+    explicit_sections: set[str] = set()
+    conversions: list[str] = []
     detected_domains: set[str] = set()
     match_count = 0
     raw_matches: dict[str, list[str]] = {}
 
-    # --- Keyword map matching ---
-    for keyword, sections in KEYWORD_MAP.items():
-        if keyword in text_lower:
-            match_count += 1
-            raw_matches[keyword] = sections
-            for section in sections:
-                matched_sections.add(section)
-                # Determine domain
-                domain = SECTION_DOMAIN_OVERRIDES.get(section)
-                if not domain:
-                    act_prefix = section.split("_")[0]
-                    domain = ACT_DOMAIN_MAP.get(act_prefix, "criminal")
-                detected_domains.add(domain)
-
-    # --- Regex: explicit section references ---
-    for match in IPC_PATTERN.finditer(case_text):
-        section_num = match.group(1)
-        section_id = f"IPC_{section_num}"
-        matched_sections.add(section_id)
+    # --- Keyword matching (whole words only) ---
+    for keyword, section_ids in keyword_index().items():
+        if not keyword_pattern(keyword).search(case_text):
+            continue
+        usable = [
+            sid
+            for sid in section_ids
+            if not laws[sid].requires_any or mentions_any(case_text, laws[sid].requires_any)
+        ]
+        if not usable:
+            continue
         match_count += 1
-        domain = SECTION_DOMAIN_OVERRIDES.get(section_id, "criminal")
-        detected_domains.add(domain)
-        raw_matches[f"IPC {section_num}"] = [section_id]
+        raw_matches[keyword] = usable
+        for sid in usable:
+            matched_sections.add(sid)
+            detected_domains.add(laws[sid].domain)
 
-    for match in CRPC_PATTERN.finditer(case_text):
-        section_num = match.group(1)
-        section_id = f"CrPC_{section_num}"
-        matched_sections.add(section_id)
+    # --- Explicit references: "IPC 420", "BNS 318(4)", "IT Act 66C" ---
+    def add_reference(act: str, number: str, original: str) -> None:
+        nonlocal match_count
+        section_id, note = _resolve_reference(act, number)
         match_count += 1
-        detected_domains.add("criminal")
-        raw_matches[f"CrPC {section_num}"] = [section_id]
-
-    for match in MVA_PATTERN.finditer(case_text):
-        section_num = match.group(1)
-        section_id = f"MVA_{section_num}"
-        matched_sections.add(section_id)
-        match_count += 1
-        detected_domains.add("traffic_criminal")
-        raw_matches[f"MVA {section_num}"] = [section_id]
-
-    # --- Regex: generic "section X" references ---
-    for match in SECTION_PATTERN.finditer(case_text):
-        section_num = match.group(1)
-        # Try to infer act from context around the match
-        start = max(0, match.start() - 30)
-        context = case_text[start : match.start()].lower()
-        if "ipc" in context or "penal" in context:
-            section_id = f"IPC_{section_num}"
+        if note and note not in conversions and act == "IPC":
+            conversions.append(note)
+        if section_id:
             matched_sections.add(section_id)
-            domain = SECTION_DOMAIN_OVERRIDES.get(section_id, "criminal")
-            detected_domains.add(domain)
-        elif "crpc" in context or "criminal procedure" in context:
-            section_id = f"CrPC_{section_num}"
-            matched_sections.add(section_id)
-            detected_domains.add("criminal")
-        elif "motor" in context or "mva" in context or "vehicle" in context:
-            section_id = f"MVA_{section_num}"
-            matched_sections.add(section_id)
-            detected_domains.add("traffic_criminal")
+            explicit_sections.add(section_id)
+            detected_domains.add(laws[section_id].domain)
+            raw_matches[original] = [section_id]
+        else:
+            detected_domains.add(ACT_DOMAIN_MAP.get(act, "criminal"))
 
-    return matched_sections, detected_domains, match_count, raw_matches
+    for act, pattern in EXPLICIT_PATTERNS:
+        for m in pattern.finditer(case_text):
+            add_reference(act, m.group(1), m.group(0).strip())
+
+    # --- Generic "section X" with the act named nearby ---
+    for m in SECTION_PATTERN.finditer(case_text):
+        window = case_text[max(0, m.start() - 40) : m.end() + 40].lower()
+        if "bns" in window or "nyaya" in window:
+            act = "BNS"
+        elif "ipc" in window or "penal" in window:
+            act = "IPC"
+        elif "motor" in window or "mva" in window:
+            act = "MVA"
+        elif "it act" in window or "information technology" in window:
+            act = "IT"
+        else:
+            continue
+        add_reference(act, m.group(1), m.group(0).strip())
+
+    return (
+        matched_sections,
+        detected_domains,
+        match_count,
+        raw_matches,
+        explicit_sections,
+        conversions,
+    )
 
 
 # ──────────────────────────────────────────────
@@ -487,7 +406,14 @@ async def detect_jurisdiction(
         JurisdictionResult with domains, sections, and confidence.
     """
     # --- Pass 1: Keyword + Regex ---
-    matched_sections, detected_domains, match_count, raw_matches = _keyword_pass(case_text)
+    (
+        matched_sections,
+        detected_domains,
+        match_count,
+        raw_matches,
+        explicit_sections,
+        conversions,
+    ) = _keyword_pass(case_text)
 
     method = "keyword"
 
@@ -520,6 +446,8 @@ async def detect_jurisdiction(
         location=location or None,
         method=method,
         raw_matches=raw_matches,
+        explicit_sections=sorted(explicit_sections),
+        ipc_conversions=conversions,
     )
 
     logger.info(
@@ -538,23 +466,49 @@ async def detect_jurisdiction(
 # ──────────────────────────────────────────────
 
 
-def quick_detect(text: str) -> list[dict[str, str]]:
+class Badge(TypedDict):
+    section: str
+    label: str
+    title: str
+    replaces: str
+    in_force: bool
+
+
+def quick_detect(text: str) -> list[Badge]:
     """
-    Fast synchronous detection for real-time UI badges.
-    Returns matched sections with labels.
+    Fast synchronous detection for the live badges on the input form.
 
-    Used by the frontend to show "IPC 279 likely" as user types.
+    Each badge carries the BNS label plus the IPC section it replaced, so the
+    UI can show "BNS 106(1) · was IPC 304A" while the user types.
     """
-    matched_sections, _, _, _ = _keyword_pass(text)
+    matched_sections, _, _, raw_matches, explicit, _ = _keyword_pass(text)
+    laws = all_laws()
 
-    badges = []
-    seen = set()
-    for section_id in sorted(matched_sections):
-        parts = section_id.split("_")
-        if len(parts) == 2:
-            label = f"{parts[0]} {parts[1]}"
-            if label not in seen:
-                badges.append({"section": section_id, "label": label})
-                seen.add(label)
+    hits: dict[str, int] = {}
+    for section_ids in raw_matches.values():
+        for sid in section_ids:
+            hits[sid] = hits.get(sid, 0) + 1
 
+    # Sections the user named first, then by keyword hits, in-force before not.
+    ordered = sorted(
+        matched_sections,
+        key=lambda sid: (sid not in explicit, -hits.get(sid, 0), not laws[sid].in_force, sid),
+    )
+    badges: list[Badge] = []
+    for sid in ordered:
+        law = laws[sid]
+        badges.append(
+            {
+                "section": sid,
+                "label": law.label,
+                "title": law.title,
+                "replaces": law.replaces if law.replaces.startswith("IPC") else "",
+                "in_force": law.in_force,
+            }
+        )
     return badges[:6]  # Limit to 6 badges for UI
+
+
+def ipc_conversions(text: str) -> list[str]:
+    """Notes such as "IPC 420 → BNS 318(4)" for IPC sections named in the text."""
+    return _keyword_pass(text)[5]

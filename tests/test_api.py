@@ -27,8 +27,10 @@ def stub_llm(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ) -> dict[str, Any]:
         prompts.append(prompt)
         laws = [
+            # The model slips into old IPC numbering for rash driving...
             {"section": "IPC 279", "title": "t", "explanation": "e", "applies_because": "a"},
-            {"section": "IPC 302", "title": "t", "explanation": "e", "applies_because": "a"},
+            # ...and invents a section that was never retrieved.
+            {"section": "BNS 103(1)", "title": "t", "explanation": "e", "applies_because": "a"},
         ]
         return {"data": llm_analysis(laws=laws), "model": "stub", "latency_ms": 1}
 
@@ -39,7 +41,9 @@ def stub_llm(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_detect_jurisdiction_endpoint() -> None:
     res = client.post("/detect-jurisdiction", json={"text": HIT_AND_RUN})
     assert res.status_code == 200
-    assert {"section": "IPC_279", "label": "IPC 279"} in res.json()["badges"]
+    badges = {b["label"]: b for b in res.json()["badges"]}
+    assert badges["BNS 281"]["replaces"] == "IPC 279"
+    assert badges["BNS 281"]["in_force"] is True
 
 
 def test_short_case_text_is_rejected_with_suggestions() -> None:
@@ -56,14 +60,20 @@ def test_analyze_fetch_and_refine_a_case(stub_llm: list[str]) -> None:
     analysis = res.json()
     case_id = analysis["case_id"]
 
-    # The section the model invented (IPC 302) was not retrieved, so it is dropped.
-    assert [law["section"] for law in analysis["laws"]] == ["IPC 279"]
+    # IPC 279 is corrected to BNS 281; the invented BNS 103(1) is dropped.
+    assert [law["section"] for law in analysis["laws"]] == ["BNS 281"]
+    law = analysis["laws"][0]
+    assert law["cited_as"] == "IPC 279"
+    assert law["max_punishment"].startswith("6 months")  # from the dataset, not the model
+    assert law["bailable"] is True
     assert analysis["confidence_score"] == 0.8
     assert analysis["missing_info"] == ["Exact speed of the vehicle"]
 
     stored = client.get(f"/cases/{case_id}")
     assert stored.status_code == 200
     assert stored.json()["analysis"]["summary"] == analysis["summary"]
+    assert stored.json()["jurisdiction"]["code"] == "BNS"
+    assert stored.json()["analysis"]["laws"][0]["replaces"] == "IPC 279"
 
     answers = [{"question": "Exact speed of the vehicle", "answer": "About 80 km/h"}]
     refined = client.post(f"/cases/{case_id}/refine", json={"answers": answers})

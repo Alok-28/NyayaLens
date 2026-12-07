@@ -10,7 +10,10 @@ from apps.api.services.validation import (
 )
 from tests.conftest import llm_analysis, make_law
 
-CONTEXT = [make_law("IPC_279", "IPC", "279"), make_law("MVA_184", "MVA", "184")]
+CONTEXT = [
+    make_law("BNS_281", "BNS", "281", replaces="IPC 279"),
+    make_law("MVA_184", "MVA", "184"),
+]
 
 
 def test_validate_schema_accepts_complete_output() -> None:
@@ -29,18 +32,18 @@ def test_validate_schema_reports_missing_fields_and_bad_score() -> None:
 
 def test_hallucinated_sections_are_removed_and_confidence_lowered() -> None:
     laws = [
-        {"section": "IPC 279", "title": "t", "explanation": "e", "applies_because": "a"},
-        {"section": "IPC 302", "title": "t", "explanation": "e", "applies_because": "a"},
+        {"section": "BNS 281", "title": "t", "explanation": "e", "applies_because": "a"},
+        {"section": "BNS 103(1)", "title": "t", "explanation": "e", "applies_because": "a"},
     ]
     cleaned, meta = validate_and_clean(llm_analysis(laws=laws, confidence_score=0.9), CONTEXT)
-    assert [law["section"] for law in cleaned["laws"]] == ["IPC 279"]
-    assert meta["hallucinated_laws"] == ["IPC 302"]
+    assert [law["section"] for law in cleaned["laws"]] == ["BNS 281"]
+    assert meta["hallucinated_laws"] == ["BNS 103(1)"]
     assert cleaned["confidence_score"] == 0.8
 
 
 def test_confidence_penalty_never_goes_below_floor() -> None:
     laws = [
-        {"section": f"IPC {n}", "title": "t", "explanation": "e", "applies_because": "a"}
+        {"section": f"BNS {n}", "title": "t", "explanation": "e", "applies_because": "a"}
         for n in (300, 301, 302)
     ]
     cleaned, _ = validate_and_clean(llm_analysis(laws=laws, confidence_score=0.2), CONTEXT)
@@ -84,7 +87,8 @@ async def test_reasoning_puts_retrieved_sections_in_the_prompt() -> None:
     llm = StubLLM(llm_analysis())
     result = await analyze(llm)
     assert "<legal_context>" in llm.prompts[0]
-    assert "[IPC_279]" in llm.prompts[0]
+    assert "[BNS 281]" in llm.prompts[0]
+    assert "Replaces: IPC 279" in llm.prompts[0]
     assert result["metadata"]["model"] == "stub"
 
 
@@ -104,7 +108,7 @@ async def test_reasoning_returns_partial_result_when_llm_fails() -> None:
     analysis = result["analysis"]
     assert result["metadata"]["partial_response"] is True
     assert analysis["confidence_score"] == 0.15
-    assert {law["section"] for law in analysis["laws"]} == {"IPC 279", "MVA 184"}
+    assert {law["section"] for law in analysis["laws"]} == {"BNS 281", "MVA 184"}
 
 
 async def test_reasoning_treats_non_object_output_as_failure() -> None:

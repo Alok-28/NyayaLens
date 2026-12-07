@@ -10,11 +10,13 @@ Matches PRD §5.1 Rule 1: "Use ONLY the provided legal context."
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
+from apps.api.services.law_catalog import section_key
 from apps.api.services.retrieval import RetrievedLaw
 
-logger = logging.getLogger("andhakaanun.validation")
+logger = logging.getLogger("nyayalens.validation")
 
 
 # ──────────────────────────────────────────────
@@ -118,52 +120,87 @@ def validate_schema(output: dict[str, Any]) -> tuple[bool, list[str]]:
 # ──────────────────────────────────────────────
 
 
+def _strip_clause(key: str) -> str:
+    return re.sub(r"\([a-z]\)$", "", key)
+
+
+def _base(key: str) -> str:
+    return key.split("(", 1)[0]
+
+
+def build_citation_index(context_laws: list[RetrievedLaw]) -> dict[str, RetrievedLaw]:
+    """
+    Every acceptable way to cite a retrieved section → that section.
+
+    Accepts the canonical label ("BNS 106(1)"), the bare section when it is
+    unambiguous ("BNS 106"), and the old IPC number the section replaced
+    ("IPC 304A"), so a model that slips into IPC numbering is corrected
+    rather than penalised.
+    """
+    index: dict[str, RetrievedLaw] = {}
+    base_counts: dict[str, int] = {}
+    for law in context_laws:
+        label = section_key(law.label) or law.label.upper()
+        base_counts[_base(label)] = base_counts.get(_base(label), 0) + 1
+
+    for law in context_laws:
+        label = section_key(law.label) or law.label.upper()
+        index[label] = law
+        if base_counts[_base(label)] == 1:
+            index.setdefault(_base(label), law)
+        sid_key = section_key(law.section_id)
+        if sid_key:
+            index.setdefault(sid_key, law)
+        for ipc in re.findall(r"\b(\d{1,3}[A-Z]{0,2})\b", law.replaces or ""):
+            if (law.replaces or "").upper().startswith("IPC"):
+                index.setdefault(f"IPC {ipc}", law)
+    return index
+
+
+def resolve_citation(section: str, index: dict[str, RetrievedLaw]) -> RetrievedLaw | None:
+    """The retrieved section a citation refers to, or None if it is not in context."""
+    key = section_key(section)
+    if not key:
+        return None
+    for candidate in (key, _strip_clause(key), _base(key)):
+        if candidate in index:
+            return index[candidate]
+    return None
+
+
 def check_hallucinated_laws(
     output: dict[str, Any],
     context_laws: list[RetrievedLaw],
 ) -> tuple[list[dict], list[dict]]:
     """
-    Check if the LLM cited any laws not present in the provided context.
-    This is the core hallucination guard per PRD §5.1 Rule 1.
-
-    Args:
-        output: Parsed LLM JSON output.
-        context_laws: Laws that were provided in the prompt context.
-
-    Returns:
-        (valid_laws, hallucinated_laws)
+    Split the cited laws into those present in the provided context and those
+    that are not (hallucinated). Valid citations are rewritten to the
+    canonical label and enriched with verified facts from the dataset.
     """
     if "laws" not in output or not isinstance(output["laws"], list):
         return [], []
 
-    # Build set of context section IDs (normalized)
-    context_ids = set()
-    for law in context_laws:
-        context_ids.add(law.section_id.upper().replace(" ", "_"))
-        # Also add common format variations
-        context_ids.add(f"{law.act}_{law.section_number}".upper())
-        context_ids.add(f"{law.act} {law.section_number}".upper())
-
+    index = build_citation_index(context_laws)
     valid_laws: list[dict] = []
     hallucinated: list[dict] = []
+    seen: set[str] = set()
 
     for cited_law in output["laws"]:
         if not isinstance(cited_law, dict):
             continue
-
-        section = cited_law.get("section", "").strip()
-        # Normalize the cited section for comparison
-        normalized = section.upper().replace(" ", "_")
-        alt_normalized = section.upper()
-
-        if normalized in context_ids or alt_normalized in context_ids:
-            valid_laws.append(cited_law)
-        else:
+        section = str(cited_law.get("section", "")).strip()
+        law = resolve_citation(section, index)
+        if law is None:
             hallucinated.append(cited_law)
             logger.warning(
                 "HALLUCINATION DETECTED: LLM cited '%s' which is not in provided context",
                 section,
             )
+            continue
+        if law.section_id in seen:
+            continue  # the same section cited twice under different spellings
+        seen.add(law.section_id)
+        valid_laws.append(_enrich(cited_law, law, section))
 
     if hallucinated:
         logger.warning(
@@ -173,6 +210,24 @@ def check_hallucinated_laws(
         )
 
     return valid_laws, hallucinated
+
+
+def _enrich(cited: dict[str, Any], law: RetrievedLaw, as_cited: str) -> dict[str, Any]:
+    """Attach dataset facts so punishment and bail never depend on the model."""
+    enriched = dict(cited)
+    enriched["section"] = law.label
+    enriched["section_id"] = law.section_id
+    enriched["act"] = law.act
+    enriched["title"] = cited.get("title") or law.title
+    enriched["max_punishment"] = law.max_punishment
+    enriched["bailable"] = law.bailable
+    enriched["cognizable"] = law.cognizable
+    enriched["replaces"] = law.replaces
+    enriched["in_force"] = law.in_force
+    enriched["change_note"] = law.change_note
+    if section_key(as_cited) not in (None, law.label):
+        enriched["cited_as"] = as_cited
+    return enriched
 
 
 # ──────────────────────────────────────────────

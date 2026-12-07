@@ -67,7 +67,7 @@ jobs:
     - uses: actions/checkout@v4
     
     - name: Build Backend Image
-      run: docker build -t andhakaanun-api -f apps/api/Dockerfile .
+      run: docker build -t nyayalens-api -f apps/api/Dockerfile .
       
     - name: Build Frontend Image
-      run: docker build -t andhakaanun-web -f apps/web/Dockerfile .
+      run: docker build -t nyayalens-web -f apps/web/Dockerfile .

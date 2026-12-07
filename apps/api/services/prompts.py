@@ -1,10 +1,12 @@
 """
 Prompt engineering module — System and User prompt construction.
 
-Matches PRD §5.1 (System Prompt) and §5.2 (User Message Template) exactly.
+BNS-aware: every section carries its IPC predecessor, change note and in-force status.
 """
 
 from __future__ import annotations
+
+from datetime import date
 
 from apps.api.services.retrieval import RetrievedLaw
 
@@ -14,18 +16,27 @@ from apps.api.services.retrieval import RetrievedLaw
 
 SYSTEM_PROMPT = """You are a legal reasoning assistant specializing in Indian law.
 
+Since 1 July 2024 the Bharatiya Nyaya Sanhita, 2023 (BNS) has replaced the Indian
+Penal Code, 1860 (IPC). Offences committed before that date are still tried under
+the IPC (BNS section 358). Each section in <legal_context> shows the IPC section it
+replaced, any change in punishment, and whether it is in force.
+
 RULES (non-negotiable):
 1. Use ONLY the provided legal context. Do not cite any law not present in <legal_context>.
-2. If a law is not in <legal_context>, say "Insufficient legal context" for that field.
-3. Output ONLY valid JSON matching the schema below. No markdown, no preamble.
-4. Set confidence_score lower if: input is vague, fewer than 2 laws retrieved, or facts are ambiguous.
-5. Include mandatory disclaimer verbatim.
+2. Cite each section exactly as labelled in square brackets, e.g. "BNS 106(1)" or "IT 66C".
+3. Never treat a section marked "NOT IN FORCE" as applicable; say which in-force section applies instead.
+4. Follow <applicable_code>. If it says IPC, base punishments on the IPC version described in
+   the section's change note and mention the IPC number in "applies_because".
+5. If a law is not in <legal_context>, say "Insufficient legal context" for that field.
+6. Output ONLY valid JSON matching the schema below. No markdown, no preamble.
+7. Set confidence_score lower if: input is vague, fewer than 2 laws retrieved, or facts are ambiguous.
+8. Include mandatory disclaimer verbatim.
 
 OUTPUT SCHEMA:
 {
   "summary": "string (2-4 sentences, plain English)",
   "timeline": ["string", ...],
-  "laws": [{"section": "IPC 279", "title": "...", "explanation": "...", "applies_because": "..."}],
+  "laws": [{"section": "BNS 281", "title": "...", "explanation": "...", "applies_because": "..."}],
   "prosecution": {"main_argument": "string", "strongest_points": ["string"], "burden_of_proof": "string"},
   "defense": {"main_argument": "string", "counter_points": ["string"], "possible_loopholes": ["string"]},
   "consequences": {"criminal": "string", "civil": "string", "bail_status": "string"},
@@ -36,10 +47,37 @@ OUTPUT SCHEMA:
 
 IMPORTANT: Respond with a single valid JSON object only. No text outside the JSON."""
 
+BNS_COMMENCEMENT = date(2024, 7, 1)
+
+
+def applicable_code(incident_date: date | None) -> str:
+    """IPC for offences committed before 1 July 2024, BNS otherwise."""
+    if incident_date is not None and incident_date < BNS_COMMENCEMENT:
+        return "IPC"
+    return "BNS"
+
 
 # ──────────────────────────────────────────────
-# User Prompt Template (PRD §5.2)
+# User Prompt Template
 # ──────────────────────────────────────────────
+
+
+def format_law_for_context(law: RetrievedLaw) -> str:
+    """One section as the model sees it inside <legal_context>."""
+    lines = [f"[{law.label}] {law.title}: {law.full_text}"]
+    if not law.in_force:
+        lines.append("Status: NOT IN FORCE (not yet notified). Do not apply it.")
+    if law.replaces:
+        lines.append(f"Replaces: {law.replaces}")
+    if law.change_note:
+        lines.append(f"Change from old law: {law.change_note}")
+    if law.simplified:
+        lines.append(f"Simplified: {law.simplified}")
+    if law.max_punishment:
+        lines.append(f"Max Punishment: {law.max_punishment}")
+    lines.append(f"Bailable: {'Yes' if law.bailable else 'No'}")
+    lines.append(f"Cognizable: {'Yes' if law.cognizable else 'No'}")
+    return "\n".join(lines)
 
 
 def build_user_prompt(
@@ -47,34 +85,29 @@ def build_user_prompt(
     location: str,
     domains: list[str],
     retrieved_laws: list[RetrievedLaw],
+    incident_date: date | None = None,
 ) -> str:
-    """
-    Construct the user prompt with case narrative, jurisdiction context,
-    and retrieved legal context.
-
-    Matches PRD §5.2 template exactly.
-    """
-    # Format retrieved laws
-    legal_context_lines = []
-    for law in retrieved_laws:
-        line = f"[{law.section_id}] {law.title}: {law.full_text}"
-        if law.simplified:
-            line += f"\nSimplified: {law.simplified}"
-        if law.max_punishment:
-            line += f"\nMax Punishment: {law.max_punishment}"
-        if law.bailable is not None:
-            line += f"\nBailable: {'Yes' if law.bailable else 'No'}"
-        if law.cognizable is not None:
-            line += f"\nCognizable: {'Yes' if law.cognizable else 'No'}"
-        legal_context_lines.append(line)
-
+    """Case narrative, jurisdiction, applicable code and retrieved legal context."""
     legal_context = (
-        "\n\n".join(legal_context_lines)
-        if legal_context_lines
+        "\n\n".join(format_law_for_context(law) for law in retrieved_laws)
+        if retrieved_laws
         else "No relevant laws found in the context."
     )
-
     domain_str = ", ".join(domains) if domains else "Unknown"
+
+    code = applicable_code(incident_date)
+    if incident_date is None:
+        code_line = (
+            "BNS (incident date not given; assume on or after 1 July 2024 and list the date "
+            "in missing_info if it could change the applicable code)"
+        )
+    elif code == "IPC":
+        code_line = (
+            f"IPC (incident on {incident_date.isoformat()}, before the BNS came into force on "
+            "1 July 2024). Cite the BNS labels below but apply the IPC punishments."
+        )
+    else:
+        code_line = f"BNS (incident on {incident_date.isoformat()})"
 
     return f"""<case_narrative>
 {case_text}
@@ -83,6 +116,10 @@ def build_user_prompt(
 <detected_jurisdiction>
 Country: India | State: {location or "Not specified"} | Domain: {domain_str}
 </detected_jurisdiction>
+
+<applicable_code>
+{code_line}
+</applicable_code>
 
 <legal_context>
 {legal_context}
@@ -109,8 +146,16 @@ def build_partial_response(
     for law in retrieved_laws:
         laws.append(
             {
-                "section": f"{law.act} {law.section_number}",
+                "section": law.label,
+                "section_id": law.section_id,
+                "act": law.act,
                 "title": law.title,
+                "max_punishment": law.max_punishment,
+                "bailable": law.bailable,
+                "cognizable": law.cognizable,
+                "replaces": law.replaces,
+                "in_force": law.in_force,
+                "change_note": law.change_note,
                 "explanation": law.simplified or law.full_text[:200],
                 "applies_because": "Matched via keyword retrieval (LLM analysis unavailable)",
                 "similarity_score": law.score,

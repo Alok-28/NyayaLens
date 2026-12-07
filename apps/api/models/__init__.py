@@ -1,4 +1,4 @@
-"""Pydantic request/response schemas for AndhaKaanun API."""
+"""Pydantic request/response schemas for NyayaLens API."""
 
 from apps.api.models.schemas import (
     AnalysisResponse,

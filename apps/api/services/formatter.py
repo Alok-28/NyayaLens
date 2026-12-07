@@ -18,7 +18,7 @@ from apps.api.models.schemas import (
 )
 from apps.api.services.retrieval import RetrievedLaw
 
-logger = logging.getLogger("andhakaanun.formatter")
+logger = logging.getLogger("nyayalens.formatter")
 
 MANDATORY_DISCLAIMER = (
     "This analysis is AI-generated and not legal advice. Consult a qualified lawyer."

@@ -1,22 +1,22 @@
 /*
- * AndhaKaanun design tokens.
- * One theme family (cool neutrals + a single cobalt accent), light and dark.
+ * NyayaLens design tokens.
+ * Warm paper neutrals with a single deep-teal accent, light and dark.
  * Radius scale: 6px controls, 14px panels. No other radii.
  */
 
 :root {
-  --bg: #f4f5f7;
+  --bg: #f6f5f1;
   --surface: #ffffff;
-  --surface-sunk: #eceef2;
-  --ink: #15171c;
-  --ink-2: #444a55;
-  --ink-3: #646b78;
-  --line: #dfe2e8;
-  --line-strong: #c9ced8;
+  --surface-sunk: #eeece6;
+  --ink: #171a19;
+  --ink-2: #444b48;
+  --ink-3: #646c68;
+  --line: #e2e0d8;
+  --line-strong: #cbc8bd;
 
-  --accent: #2347c5;
+  --accent: #0b6e5f;
   --accent-ink: #ffffff;
-  --accent-soft: #e7ecfb;
+  --accent-soft: #e0f1ec;
 
   --warn: #8a4d05;
   --warn-soft: #fbf1e1;
@@ -34,18 +34,18 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e1014;
-    --surface: #161920;
-    --surface-sunk: #1c2029;
+    --bg: #0d1110;
+    --surface: #151a19;
+    --surface-sunk: #1b2120;
     --ink: #eceef2;
     --ink-2: #b4bac6;
     --ink-3: #8b92a0;
-    --line: #262b35;
-    --line-strong: #363c48;
+    --line: #26302d;
+    --line-strong: #36423e;
 
-    --accent: #7d98f5;
-    --accent-ink: #0e1014;
-    --accent-soft: #1d2540;
+    --accent: #4fcfb3;
+    --accent-ink: #0d1110;
+    --accent-soft: #12302a;
 
     --warn: #e5a54b;
     --warn-soft: #2a2115;
@@ -215,4 +215,77 @@ textarea.field {
       transform: translateY(0);
     }
   }
+}
+
+/* Site header shared by every page */
+
+.site-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 64px;
+  gap: 1rem;
+}
+
+.site-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.site-nav a {
+  font-size: 0.875rem;
+  color: var(--ink-2);
+  padding: 0.35rem 0.7rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.site-nav a:hover {
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+.site-nav a[aria-current="page"] {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+/* Small inline tags for section metadata */
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.75rem;
+  font-weight: 560;
+  line-height: 1.4;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.tag-accent {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tag-warn {
+  border-color: transparent;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.credit {
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+.credit a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }

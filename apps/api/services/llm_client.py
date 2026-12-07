@@ -16,7 +16,7 @@ from typing import Any
 
 from apps.api.config import Settings, get_settings
 
-logger = logging.getLogger("andhakaanun.llm")
+logger = logging.getLogger("nyayalens.llm")
 
 
 class LLMClient:

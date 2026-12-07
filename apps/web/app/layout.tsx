@@ -15,9 +15,9 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "AndhaKaanun | Both sides of a case under Indian law",
+  title: "NyayaLens | Both sides of a case under the BNS",
   description:
-    "Describe an incident and get the applicable Indian law sections, the prosecution and defense arguments, and the facts still missing.",
+    "Describe an incident and get the Bharatiya Nyaya Sanhita sections that apply, their old IPC numbers, the prosecution and defense arguments, and the facts still missing.",
 };
 
 export default function RootLayout({

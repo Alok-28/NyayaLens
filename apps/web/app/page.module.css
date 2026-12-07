@@ -7,27 +7,6 @@
   padding: 0 2rem;
 }
 
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 64px;
-}
-
-.topLink {
-  font-size: 0.875rem;
-  color: var(--ink-2);
-  padding: 0.35rem 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  transition: border-color 0.2s, color 0.2s;
-}
-
-.topLink:hover {
-  color: var(--ink);
-  border-color: var(--line-strong);
-}
-
 .main {
   flex: 1;
   display: grid;
@@ -169,6 +148,9 @@
 }
 
 .badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
   font-size: 0.78rem;
   font-weight: 500;
   color: var(--accent);
@@ -176,6 +158,32 @@
   border: 1px solid var(--line-strong);
   padding: 0.2rem 0.55rem;
   border-radius: var(--radius-control);
+}
+
+.badgeWas {
+  font-size: 0.72rem;
+  color: var(--ink-3);
+}
+
+.badgeOff {
+  color: var(--warn);
+  border-style: dashed;
+}
+
+.conversions {
+  flex-basis: 100%;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+}
+
+.twoCol {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.codeNoteOld {
+  color: var(--warn);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -261,6 +269,10 @@
   padding: 1.25rem 0 1.75rem;
   font-size: 0.8125rem;
   color: var(--ink-3);
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
 }
 
 @media (max-width: 900px) {
@@ -284,5 +296,9 @@
 
   .panel {
     padding: 1.25rem;
+  }
+
+  .twoCol {
+    grid-template-columns: 1fr;
   }
 }

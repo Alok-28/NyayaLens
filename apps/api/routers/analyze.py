@@ -15,6 +15,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -36,11 +37,13 @@ from apps.api.models.schemas import (
     RefineRequest,
 )
 from apps.api.services.cache import CacheService
-from apps.api.services.jurisdiction import detect_jurisdiction
+from apps.api.services.jurisdiction import JurisdictionResult, detect_jurisdiction
+from apps.api.services.prompts import applicable_code
+from apps.api.services.rate_limit import get_rate_limiter
 from apps.api.services.reasoning import run_reasoning
 from apps.api.services.retrieval import retrieve_laws
 
-logger = logging.getLogger("andhakaanun.api.analyze")
+logger = logging.getLogger("nyayalens.api.analyze")
 
 router = APIRouter(tags=["Analysis"])
 
@@ -50,23 +53,56 @@ def _hash_ip(ip: str) -> str:
     return hashlib.sha256(ip.encode()).hexdigest()
 
 
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+async def _rate_limited(request: Request, settings: Settings) -> JSONResponse | None:
+    """A 429 response if this client is over the hourly limit, else None."""
+    limiter = get_rate_limiter(
+        settings.rate_limit_per_hour, getattr(request.app.state, "redis", None)
+    )
+    decision = await limiter.hit(_client_ip(request))
+    if decision.allowed:
+        return None
+    minutes = max(decision.retry_after // 60, 1)
+    return JSONResponse(
+        status_code=429,
+        headers={"Retry-After": str(decision.retry_after)},
+        content=ErrorResponse(
+            detail=ErrorDetail(
+                error=ErrorCode.RATE_LIMITED,
+                message=(
+                    f"You have used all {decision.limit} analyses for this hour. "
+                    f"Try again in about {minutes} minute{'s' if minutes != 1 else ''}."
+                ),
+                suggestions=["Wait for the limit to reset", "Refine an existing case instead"],
+            )
+        ).model_dump(),
+    )
+
+
+def jurisdiction_payload(
+    location: str, jurisdiction: JurisdictionResult, incident_date: date | None
+) -> dict[str, Any]:
+    """What is stored as the case's jurisdiction (also returned by GET /cases/{id})."""
+    return {
+        "country": "India",
+        "state": location,
+        "domain": jurisdiction.detected_domains,
+        "code": applicable_code(incident_date),
+        "incident_date": incident_date.isoformat() if incident_date else None,
+        "ipc_conversions": jurisdiction.ipc_conversions,
+    }
+
+
 def _build_analysis_response(
     case_id: uuid.UUID,
     analysis: dict[str, Any],
     from_cache: bool = False,
 ) -> AnalysisResponse:
     """Convert raw analysis dict to validated Pydantic response."""
-    laws = []
-    for law in analysis.get("laws", []):
-        laws.append(
-            LawDetail(
-                section=law.get("section", "Unknown"),
-                title=law.get("title", ""),
-                explanation=law.get("explanation", ""),
-                applies_because=law.get("applies_because", ""),
-                similarity_score=min(max(float(law.get("similarity_score", 0.5)), 0.0), 1.0),
-            )
-        )
+    laws = [LawDetail.from_dict(law) for law in analysis.get("laws", [])]
 
     prosecution = analysis.get("prosecution", {})
     defense = analysis.get("defense", {})
@@ -138,7 +174,9 @@ async def _run_pipeline(
 
     # ── 1. Cache check ──────────────────────
     cache = CacheService(redis_client, ttl_seconds=settings.cache_ttl_seconds)
-    cached = await cache.get(body.case_text, body.location)
+    # The incident date can switch the applicable code, so it is part of the key.
+    cache_location = f"{body.location}|{body.incident_date or ''}"
+    cached = await cache.get(body.case_text, cache_location)
     if cached:
         metadata["from_cache"] = True
         metadata["total_latency_ms"] = int((time.perf_counter() - start_time) * 1000)
@@ -159,6 +197,7 @@ async def _run_pipeline(
         query=body.case_text,
         domains=jurisdiction.detected_domains or None,
         top_k=5,
+        must_include=jurisdiction.explicit_sections,
         pinecone_index=pinecone_index,
         redis_client=redis_client,
         pinecone_timeout=settings.pinecone_timeout_seconds,
@@ -179,6 +218,7 @@ async def _run_pipeline(
         domains=jurisdiction.detected_domains,
         retrieved_laws=retrieved,
         llm_client=llm_client,
+        incident_date=body.incident_date,
     )
     metadata["llm_latency_ms"] = int((time.perf_counter() - llm_start) * 1000)
 
@@ -188,7 +228,7 @@ async def _run_pipeline(
     metadata["model_version"] = reasoning_meta.get("model")
 
     # ── 5. Cache set ────────────────────────
-    await cache.set(body.case_text, body.location, analysis)
+    await cache.set(body.case_text, cache_location, analysis)
 
     # ── 6. DB persistence ───────────────────
     db_engine = getattr(request.app.state, "db_engine", None)
@@ -207,11 +247,9 @@ async def _run_pipeline(
                     session,
                     input_text=body.case_text,
                     location=body.location,
-                    jurisdiction={
-                        "country": "India",
-                        "state": body.location,
-                        "domain": jurisdiction.detected_domains,
-                    },
+                    jurisdiction=jurisdiction_payload(
+                        body.location, jurisdiction, body.incident_date
+                    ),
                     ip_hash=ip_hash,
                     status="completed",
                 )
@@ -263,7 +301,7 @@ async def _run_pipeline(
             input_text=body.case_text,
             location=body.location,
             jurisdiction=JurisdictionInfo(
-                country="India", state=body.location, domain=jurisdiction.detected_domains
+                **jurisdiction_payload(body.location, jurisdiction, body.incident_date)
             ),
             status=CaseStatus.COMPLETED,
             created_at=datetime.utcnow(),
@@ -412,6 +450,10 @@ async def analyze_case(
 
     Supports streaming (SSE) via ?stream=true or body.stream=true.
     """
+    limited = await _rate_limited(request, settings)
+    if limited is not None:
+        return limited
+
     # --- Streaming mode ---
     if body.stream:
         return EventSourceResponse(
@@ -486,6 +528,10 @@ async def refine_case(
     3. Re-run RAG + LLM Reasoning
     4. Update DB (overwrite analysis to reflect refined version)
     """
+    limited = await _rate_limited(request, settings)
+    if limited is not None:
+        return limited
+
     db_engine = getattr(request.app.state, "db_engine", None)
     try:
         from apps.api.db.base import async_session_factory
@@ -505,6 +551,7 @@ async def refine_case(
                 )
             case_location = mock_case.location
             new_text = mock_case.input_text
+            incident_date = mock_case.jurisdiction.incident_date if mock_case.jurisdiction else None
         else:
             async with async_session_factory() as session:
                 case = await get_case_by_id(session, case_id, load_analysis=False)
@@ -519,6 +566,9 @@ async def refine_case(
                     )
                 case_location = case.location
                 new_text = case.input_text
+                stored = case.jurisdiction or {}
+                raw_date = stored.get("incident_date") if isinstance(stored, dict) else None
+                incident_date = date.fromisoformat(raw_date) if raw_date else None
 
         # Append Q&A to case text
         new_text += "\n\nFollow-up Context provided by the user:"
@@ -547,6 +597,7 @@ async def refine_case(
             query=new_text,
             domains=jurisdiction.detected_domains or None,
             top_k=5,
+            must_include=jurisdiction.explicit_sections,
             pinecone_index=pinecone_index,
             redis_client=redis_client,
             pinecone_timeout=settings.pinecone_timeout_seconds,
@@ -564,6 +615,7 @@ async def refine_case(
             domains=jurisdiction.detected_domains,
             retrieved_laws=retrieved,
             llm_client=llm_client,
+            incident_date=incident_date,
         )
 
         analysis = reasoning_result["analysis"]
@@ -628,11 +680,10 @@ async def detect_jurisdiction_endpoint(
     body: dict,
 ):
     """Returns jurisdiction badges as user types (PRD §7.1 micro-interaction)."""
-    from apps.api.services.jurisdiction import quick_detect
+    from apps.api.services.jurisdiction import ipc_conversions, quick_detect
 
-    text = body.get("text", "")
+    text = str(body.get("text", ""))[:5000]
     if len(text) < 10:
-        return {"badges": []}
+        return {"badges": [], "conversions": []}
 
-    badges = quick_detect(text)
-    return {"badges": badges}
+    return {"badges": quick_detect(text), "conversions": ipc_conversions(text)}

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date
 from typing import Any
 
 from apps.api.services.llm_client import LLMClient, get_llm_client
@@ -26,7 +27,7 @@ from apps.api.services.prompts import (
 from apps.api.services.retrieval import RetrievedLaw
 from apps.api.services.validation import validate_and_clean
 
-logger = logging.getLogger("andhakaanun.reasoning")
+logger = logging.getLogger("nyayalens.reasoning")
 
 
 class ReasoningEngine:
@@ -47,6 +48,7 @@ class ReasoningEngine:
         location: str,
         domains: list[str],
         retrieved_laws: list[RetrievedLaw],
+        incident_date: date | None = None,
     ) -> dict[str, Any]:
         """
         Full reasoning pipeline.
@@ -80,6 +82,7 @@ class ReasoningEngine:
             location=location,
             domains=domains,
             retrieved_laws=retrieved_laws,
+            incident_date=incident_date,
         )
 
         logger.info(
@@ -162,20 +165,10 @@ class ReasoningEngine:
         """
         Add similarity_score from RAG results to LLM-output laws.
         """
-        # Build lookup: section_id → score
-        score_map: dict[str, float] = {}
-        for law in context_laws:
-            score_map[law.section_id.upper().replace(" ", "_")] = law.score
-            score_map[f"{law.act} {law.section_number}".upper()] = law.score
-            score_map[f"{law.act}_{law.section_number}".upper()] = law.score
-
+        scores = {law.section_id: law.score for law in context_laws}
         enriched = []
         for llm_law in llm_laws:
-            section = llm_law.get("section", "").strip()
-            normalized = section.upper().replace(" ", "_")
-            alt = section.upper()
-
-            score = score_map.get(normalized) or score_map.get(alt) or 0.5
+            score = scores.get(llm_law.get("section_id", ""), 0.5)
             llm_law["similarity_score"] = round(score, 2)
             enriched.append(llm_law)
 
@@ -193,6 +186,7 @@ async def run_reasoning(
     domains: list[str],
     retrieved_laws: list[RetrievedLaw],
     llm_client: LLMClient | None = None,
+    incident_date: date | None = None,
 ) -> dict[str, Any]:
     """
     Convenience wrapper — creates engine and runs analysis.
@@ -204,4 +198,5 @@ async def run_reasoning(
         location=location,
         domains=domains,
         retrieved_laws=retrieved_laws,
+        incident_date=incident_date,
     )

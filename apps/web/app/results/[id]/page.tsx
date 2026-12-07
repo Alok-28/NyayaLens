@@ -1,7 +1,7 @@
-import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import styles from './page.module.css';
 import FollowUpEngine from './FollowUpEngine';
+import SiteHeader from '../../components/SiteHeader';
 
 interface Law {
   section: string;
@@ -9,6 +9,84 @@ interface Law {
   similarity_score: number;
   explanation: string;
   applies_because: string;
+  replaces?: string | null;
+  max_punishment?: string | null;
+  bailable?: boolean | null;
+  cognizable?: boolean | null;
+  in_force?: boolean;
+  change_note?: string | null;
+  cited_as?: string | null;
+}
+
+function formatDate(iso: string): string {
+  const d = new Date(`${iso}T00:00:00`);
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/** "IPC 336, 337, 338" → "IPC 336, 337, 338"; non-IPC predecessors are hidden. */
+function ipcPredecessor(replaces?: string | null): string | null {
+  return replaces && replaces.startsWith('IPC') ? replaces : null;
+}
+
+function LawCard({ law, oldCode }: { law: Law; oldCode: boolean }) {
+  const was = ipcPredecessor(law.replaces);
+  const inForce = law.in_force !== false;
+  return (
+    <article className={`${styles.law} ${inForce ? '' : styles.lawOff}`}>
+      <div className={styles.lawHead}>
+        <span className={styles.lawCodes}>
+          <span className={`mono ${styles.lawCode}`}>{law.section}</span>
+          {was && (
+            <span className={`tag ${oldCode ? 'tag-accent' : ''}`} title="Equivalent section in the repealed IPC">
+              {oldCode ? `applies as ${was}` : `was ${was}`}
+            </span>
+          )}
+        </span>
+        <span className={`mono ${styles.lawScore}`} title="Retrieval relevance score">
+          match {law.similarity_score.toFixed(2)}
+        </span>
+      </div>
+      <h3 className={styles.lawTitle}>{law.title}</h3>
+      {!inForce && (
+        <p className={styles.lawWarn}>
+          Not in force yet. This sub-section has not been notified, so it cannot be charged today.
+        </p>
+      )}
+      <p className={styles.lawText}>{law.explanation}</p>
+      <p className={styles.lawWhy}>
+        <strong>Why it applies.</strong> {law.applies_because}
+      </p>
+      {(law.max_punishment || law.bailable != null) && (
+        <dl className={styles.lawFacts}>
+          {law.max_punishment && (
+            <div>
+              <dt>{oldCode ? 'Punishment under BNS' : 'Punishment'}</dt>
+              <dd>{law.max_punishment}</dd>
+            </div>
+          )}
+          {law.bailable != null && (
+            <div>
+              <dt>Bail</dt>
+              <dd>{law.bailable ? 'Bailable' : 'Non-bailable'}</dd>
+            </div>
+          )}
+          {law.cognizable != null && (
+            <div>
+              <dt>Arrest</dt>
+              <dd>{law.cognizable ? 'Cognizable (no warrant needed)' : 'Non-cognizable (warrant needed)'}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {law.change_note && <p className={styles.lawChange}>{law.change_note}</p>}
+      {law.cited_as && (
+        <p className={styles.lawCorrected}>
+          The model cited <span className="mono">{law.cited_as}</span>; corrected to{' '}
+          <span className="mono">{law.section}</span>.
+        </p>
+      )}
+    </article>
+  );
 }
 
 function prettyDomain(domain: string): string {
@@ -26,14 +104,7 @@ function confidenceBand(score: number): { label: string; tone: 'high' | 'medium'
 function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className={styles.page}>
-      <header className={styles.topbar}>
-        <Link href="/" className="wordmark">
-          Andha<span>Kaanun</span>
-        </Link>
-        <Link href="/" className={styles.newLink}>
-          New analysis
-        </Link>
-      </header>
+      <SiteHeader current="results" />
       {children}
     </div>
   );
@@ -85,6 +156,10 @@ export default async function ResultsPage({ params }: { params: { id: string } }
   const domains: string[] = data.jurisdiction?.domain ?? [];
   const laws: Law[] = caseData.laws ?? [];
   const timeline: string[] = caseData.timeline ?? [];
+  const code: string = data.jurisdiction?.code ?? 'BNS';
+  const oldCode = code === 'IPC';
+  const incidentDate: string | null = data.jurisdiction?.incident_date ?? null;
+  const conversions: string[] = data.jurisdiction?.ipc_conversions ?? [];
 
   return (
     <Shell>
@@ -96,6 +171,10 @@ export default async function ResultsPage({ params }: { params: { id: string } }
             {domains.map((d) => (
               <li key={d}>{prettyDomain(d)}</li>
             ))}
+            {incidentDate && <li>{formatDate(incidentDate)}</li>}
+            <li className={oldCode ? styles.codeOld : styles.codeNew}>
+              {oldCode ? 'IPC applies' : 'BNS applies'}
+            </li>
             <li>
               {laws.length} {laws.length === 1 ? 'section' : 'sections'} cited
             </li>
@@ -103,6 +182,25 @@ export default async function ResultsPage({ params }: { params: { id: string } }
               <span className="mono">{Math.round(score * 100)}%</span> {band.label}
             </li>
           </ul>
+          {oldCode && (
+            <p className={styles.codeBanner}>
+              The incident happened before the Bharatiya Nyaya Sanhita came into force on 1 July 2024, so it is
+              governed by the Indian Penal Code (BNS section 358). Sections are listed under their BNS numbers with the
+              IPC section that applies; where the BNS changed the punishment, the IPC punishment is the one that
+              counts.
+            </p>
+          )}
+          {conversions.length > 0 && (
+            <p className={styles.conversionNote}>
+              Old IPC numbers in the narrative:{' '}
+              {conversions.map((c, i) => (
+                <span key={c} className="mono">
+                  {i > 0 && ', '}
+                  {c}
+                </span>
+              ))}
+            </p>
+          )}
           {data.input_text && (
             <details className={styles.narrative}>
               <summary>Case narrative as submitted</summary>
@@ -176,24 +274,13 @@ export default async function ResultsPage({ params }: { params: { id: string } }
         <section className={`${styles.block} reveal`} style={{ '--i': 3 } as React.CSSProperties}>
           <h2 className={styles.h2}>Sections cited</h2>
           <p className={styles.blockLede}>
-            Only sections retrieved for this case can be cited. Anything else the model names is removed.
+            Only sections retrieved for this case can be cited. Anything else the model names is removed, and
+            punishment and bail details come from the bundled dataset, not from the model.
           </p>
           {laws.length > 0 ? (
             <div className={styles.laws}>
               {laws.map((law, i) => (
-                <article key={i} className={styles.law}>
-                  <div className={styles.lawHead}>
-                    <span className={`mono ${styles.lawCode}`}>{law.section}</span>
-                    <span className={`mono ${styles.lawScore}`} title="Retrieval similarity score">
-                      match {law.similarity_score.toFixed(2)}
-                    </span>
-                  </div>
-                  <h3 className={styles.lawTitle}>{law.title}</h3>
-                  <p className={styles.lawText}>{law.explanation}</p>
-                  <p className={styles.lawWhy}>
-                    <strong>Why it applies.</strong> {law.applies_because}
-                  </p>
-                </article>
+                <LawCard key={`${law.section}-${i}`} law={law} oldCode={oldCode} />
               ))}
             </div>
           ) : (

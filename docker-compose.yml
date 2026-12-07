@@ -23,14 +23,14 @@ services:
       - api
 
   # Optional services. Uncomment, then point DATABASE_URL / REDIS_URL in .env at
-  # postgresql+asyncpg://postgres:password@db:5432/andhakaanun and redis://redis:6379/0.
+  # postgresql+asyncpg://postgres:password@db:5432/nyayalens and redis://redis:6379/0.
   #
   # db:
   #   image: postgres:15
   #   environment:
   #     POSTGRES_USER: postgres
   #     POSTGRES_PASSWORD: password
-  #     POSTGRES_DB: andhakaanun
+  #     POSTGRES_DB: nyayalens
   #   ports:
   #     - "5432:5432"
   #   volumes:

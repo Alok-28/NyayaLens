@@ -10,6 +10,8 @@ import os
 os.environ.setdefault("GROQ_API_KEY", "test-groq-key")
 os.environ.setdefault("PINECONE_API_KEY", "test-pinecone-key")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:1/test")
+# Rate limiting has its own tests; keep it out of the way of the API flow tests.
+os.environ.setdefault("RATE_LIMIT_PER_HOUR", "0")
 
 import pytest
 
@@ -21,7 +23,9 @@ HIT_AND_RUN = (
 )
 
 
-def make_law(section_id: str, act: str, number: str, title: str = "") -> RetrievedLaw:
+def make_law(
+    section_id: str, act: str, number: str, title: str = "", replaces: str = ""
+) -> RetrievedLaw:
     return RetrievedLaw(
         section_id=section_id,
         act=act,
@@ -29,6 +33,7 @@ def make_law(section_id: str, act: str, number: str, title: str = "") -> Retriev
         title=title or f"{act} {number}",
         full_text="...",
         score=0.82,
+        replaces=replaces,
     )
 
 
@@ -39,7 +44,7 @@ def llm_analysis(**overrides: object) -> dict[str, object]:
         "timeline": ["Driver hits pedestrian", "Driver leaves the scene"],
         "laws": [
             {
-                "section": "IPC 279",
+                "section": "BNS 281",
                 "title": "Rash driving",
                 "explanation": "Rash or negligent driving on a public way.",
                 "applies_because": "The driver was speeding.",

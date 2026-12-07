@@ -10,7 +10,7 @@ import json
 import logging
 from typing import Any
 
-logger = logging.getLogger("andhakaanun.cache")
+logger = logging.getLogger("nyayalens.cache")
 
 
 class CacheService:

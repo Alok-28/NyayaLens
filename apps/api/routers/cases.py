@@ -30,7 +30,7 @@ from apps.api.models.schemas import (
     ProsecutionDetail,
 )
 
-logger = logging.getLogger("andhakaanun.api.cases")
+logger = logging.getLogger("nyayalens.api.cases")
 
 MOCK_DB: dict[str, CaseResponse] = {}
 
@@ -44,17 +44,7 @@ def _db_case_to_response(case) -> CaseResponse:
     if case.analysis:
         a = case.analysis
 
-        laws = []
-        for law in a.laws or []:
-            laws.append(
-                LawDetail(
-                    section=law.get("section", ""),
-                    title=law.get("title", ""),
-                    explanation=law.get("explanation", ""),
-                    applies_because=law.get("applies_because", ""),
-                    similarity_score=float(law.get("similarity_score", 0.5)),
-                )
-            )
+        laws = [LawDetail.from_dict(law) for law in a.laws or []]
 
         prosecution_data = a.prosecution or {}
         defense_data = a.defense or {}
@@ -100,6 +90,9 @@ def _db_case_to_response(case) -> CaseResponse:
             country=case.jurisdiction.get("country", "India"),
             state=case.jurisdiction.get("state"),
             domain=case.jurisdiction.get("domain", []),
+            code=case.jurisdiction.get("code", "BNS"),
+            incident_date=case.jurisdiction.get("incident_date"),
+            ipc_conversions=case.jurisdiction.get("ipc_conversions", []),
         )
 
     return CaseResponse(
