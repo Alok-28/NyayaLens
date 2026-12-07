@@ -307,3 +307,24 @@ async def retrieve_laws(
     )
 
     return await service.retrieve(query, domains=domains, top_k=top_k, must_include=must_include)
+
+
+async def vector_laws(
+    query: str,
+    pinecone_index: Any | None,
+    top_k: int = 5,
+    timeout: float = 3.0,
+) -> list[RetrievedLaw]:
+    """Vector matches only, best first; [] when Pinecone is off, slow or failing.
+
+    Used by the live "Likely sections" badges, where a missing result is fine
+    but a slow one is not.
+    """
+    if pinecone_index is None:
+        return []
+    service = RetrievalService(PineconeClient(pinecone_index), pinecone_timeout=timeout)
+    try:
+        return await asyncio.wait_for(service._pinecone_search(query, top_k), timeout=timeout)
+    except Exception as e:
+        logger.warning("Live vector search skipped: %s", e)
+        return []

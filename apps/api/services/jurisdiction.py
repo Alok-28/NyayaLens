@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import TypedDict
 
 from apps.api.services.law_catalog import (
+    LawRecord,
     all_laws,
     bns_law_for_ipc,
     get_law,
@@ -494,19 +495,22 @@ def quick_detect(text: str) -> list[Badge]:
         matched_sections,
         key=lambda sid: (sid not in explicit, -hits.get(sid, 0), not laws[sid].in_force, sid),
     )
-    badges: list[Badge] = []
-    for sid in ordered:
-        law = laws[sid]
-        badges.append(
-            {
-                "section": sid,
-                "label": law.label,
-                "title": law.title,
-                "replaces": law.replaces if law.replaces.startswith("IPC") else "",
-                "in_force": law.in_force,
-            }
-        )
-    return badges[:6]  # Limit to 6 badges for UI
+    return [badge_for(laws[sid]) for sid in ordered][:MAX_BADGES]
+
+
+# The form shows at most this many "Likely sections" badges.
+MAX_BADGES = 6
+
+
+def badge_for(law: LawRecord) -> Badge:
+    """One live badge: the BNS label, its title and the IPC section it replaced."""
+    return {
+        "section": law.section_id,
+        "label": law.label,
+        "title": law.title,
+        "replaces": law.replaces if law.replaces.startswith("IPC") else "",
+        "in_force": law.in_force,
+    }
 
 
 def ipc_conversions(text: str) -> list[str]:

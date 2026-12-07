@@ -11,6 +11,7 @@ Production-grade FastAPI application with:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 import time
@@ -88,6 +89,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pc = Pinecone(api_key=settings.pinecone_api_key)
             app.state.pinecone_index = pc.Index(settings.pinecone_index)
             logger.info("✓ Pinecone connected: index=%s", settings.pinecone_index)
+
+            # Open the embed and query connections now, in the background, so the
+            # first visitor's live badges are not the ones that pay for TLS setup.
+            from apps.api.services.retrieval import vector_laws
+
+            app.state.pinecone_warmup = asyncio.create_task(
+                vector_laws("warm-up query", app.state.pinecone_index, top_k=1, timeout=15)
+            )
         except Exception as e:
             logger.warning("✗ Pinecone unavailable: %s (RAG disabled)", e)
             app.state.pinecone_index = None

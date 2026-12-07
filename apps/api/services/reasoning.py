@@ -18,7 +18,7 @@ import time
 from datetime import date
 from typing import Any
 
-from apps.api.services.llm_client import LLMClient, get_llm_client
+from apps.api.services.llm_client import LLMClient, LLMRateLimitedError, get_llm_client
 from apps.api.services.prompts import (
     SYSTEM_PROMPT,
     build_partial_response,
@@ -113,6 +113,10 @@ class ReasoningEngine:
             metadata["token_count"] = result.get("token_count", 0)
             metadata["fallback_used"] = result.get("fallback_used", False)
 
+        except LLMRateLimitedError:
+            # A retry in a few seconds will work, so say so instead of
+            # returning an analysis with no arguments in it.
+            raise
         except Exception as e:
             # Both models failed — return partial RAG results
             logger.error("All LLM models failed: %s — returning partial results", e)

@@ -11,12 +11,33 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from typing import Any
 
 from apps.api.config import Settings, get_settings
 
 logger = logging.getLogger("nyayalens.llm")
+
+
+class LLMRateLimitedError(RuntimeError):
+    """Groq refused both models because of its usage limits (HTTP 429)."""
+
+    def __init__(self, retry_after: int):
+        super().__init__(f"Groq rate limit reached; retry after {retry_after}s")
+        self.retry_after = retry_after
+
+
+def _rate_limit_wait(error: BaseException) -> int | None:
+    """Seconds to wait if ``error`` is a Groq 429, else None."""
+    from groq import RateLimitError
+
+    if not isinstance(error, RateLimitError):
+        return None
+    try:
+        return max(math.ceil(float(error.response.headers.get("retry-after", "60"))), 1)
+    except (TypeError, ValueError):
+        return 60
 
 
 class LLMClient:
@@ -69,6 +90,10 @@ class LLMClient:
         logger.info("Calling Groq model=%s (timeout=%ds)", model, timeout)
         start = time.perf_counter()
 
+        extra: dict[str, Any] = {}
+        if self._settings.groq_reasoning_effort and "gpt-oss" in model:
+            extra["reasoning_effort"] = self._settings.groq_reasoning_effort
+
         try:
             response = await asyncio.wait_for(
                 client.chat.completions.create(
@@ -77,6 +102,7 @@ class LLMClient:
                     temperature=self._settings.groq_temperature,
                     max_tokens=self._settings.groq_max_tokens,
                     response_format={"type": "json_object"},
+                    **extra,
                 ),
                 timeout=timeout,
             )
@@ -135,6 +161,7 @@ class LLMClient:
         primary = self._settings.groq_model_primary
         fallback = self._settings.groq_model_fallback
         primary_err_msg = ""
+        primary_wait: int | None = None
 
         try:
             return await self.generate(
@@ -144,6 +171,7 @@ class LLMClient:
             )
         except Exception as primary_error:
             primary_err_msg = str(primary_error)
+            primary_wait = _rate_limit_wait(primary_error)
             logger.warning(
                 "Primary model (%s) failed: %s — trying fallback", primary, primary_error
             )
@@ -158,6 +186,10 @@ class LLMClient:
             return result
         except Exception as fallback_error:
             logger.error("Fallback model (%s) also failed: %s", fallback, fallback_error)
+            fallback_wait = _rate_limit_wait(fallback_error)
+            if primary_wait is not None and fallback_wait is not None:
+                # Either model frees up first; the caller can retry then.
+                raise LLMRateLimitedError(min(primary_wait, fallback_wait)) from fallback_error
             raise RuntimeError(
                 f"Both models failed. Primary: {primary_err_msg}, Fallback: {fallback_error}"
             ) from fallback_error

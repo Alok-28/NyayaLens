@@ -4,6 +4,7 @@ Pinecone and its hosted embeddings are replaced with fakes, so these tests
 need no network or API key.
 """
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -143,3 +144,64 @@ def test_embedding_service_batches_and_sets_input_type() -> None:
     assert [c["n"] for c in calls] == [MAX_BATCH, 4]
     assert {c["input_type"] for c in calls} == {"passage"}
     assert calls[0]["model"] == get_settings().pinecone_embed_model
+
+
+# ── Live "Likely sections" badges ───────────
+
+CAR_ON_FOOTPATH = (
+    "I hit a man with the car on the footpath but signal was green and he was crossing road"
+)
+
+
+@pytest.fixture
+def live_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    from fastapi.testclient import TestClient
+
+    from apps.api.main import app
+    from apps.api.services import retrieval
+
+    monkeypatch.setattr(retrieval, "get_embedding_service", FakeEmbeddings)
+    original = getattr(app.state, "pinecone_index", None)
+
+    def with_index(index: FakeIndex | None) -> TestClient:
+        app.state.pinecone_index = index
+        return TestClient(app)
+
+    yield with_index
+    app.state.pinecone_index = original
+
+
+def test_live_badges_add_vector_matches_when_no_keyword_matches(live_client: Any) -> None:
+    client = live_client(FakeIndex([("BNS_281", 0.27), ("MVA_134", 0.24)]))
+    badges = client.post("/detect-jurisdiction", json={"text": CAR_ON_FOOTPATH}).json()["badges"]
+    labels = [b["label"] for b in badges]
+    assert labels == ["BNS 281", "MVA 134"]
+    assert badges[0]["replaces"] == "IPC 279"
+
+
+def test_live_badges_keep_keyword_matches_first_without_duplicates(
+    live_client: Any, hit_and_run: str
+) -> None:
+    keyword_only = live_client(None).post("/detect-jurisdiction", json={"text": hit_and_run})
+    keyword_labels = [b["label"] for b in keyword_only.json()["badges"]]
+
+    client = live_client(FakeIndex([("BNS_281", 0.40), ("MVA_161", 0.35)]))
+    labels = [
+        b["label"]
+        for b in client.post("/detect-jurisdiction", json={"text": hit_and_run}).json()["badges"]
+    ]
+    assert labels[: len(keyword_labels)] == keyword_labels
+    assert len(labels) == len(set(labels)) <= 6
+
+
+def test_live_badges_survive_a_pinecone_failure(live_client: Any) -> None:
+    client = live_client(FakeIndex([], fail=True))
+    res = client.post("/detect-jurisdiction", json={"text": CAR_ON_FOOTPATH})
+    assert res.status_code == 200
+    assert res.json()["badges"] == []
+
+
+def test_short_text_does_not_query_pinecone(live_client: Any) -> None:
+    index = FakeIndex([("BNS_304", 0.4)])
+    live_client(index).post("/detect-jurisdiction", json={"text": "my phone was taken"})
+    assert index.calls == []

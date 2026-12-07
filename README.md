@@ -106,7 +106,9 @@ Open <http://localhost:3000>. Click **Hit and run**, **Online fraud** or **Old I
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `GROQ_API_KEY` | | Required. |
-| `GROQ_MODEL_PRIMARY` / `GROQ_MODEL_FALLBACK` | `openai/gpt-oss-120b` / `openai/gpt-oss-20b` | |
+| `GROQ_MODEL_PRIMARY` / `GROQ_MODEL_FALLBACK` | `openai/gpt-oss-120b` / `openai/gpt-oss-20b` | When both hit Groq's usage limits, the API answers 503 with `Retry-After`. |
+| `GROQ_REASONING_EFFORT` | `low` | For gpt-oss models. Less thinking: faster answers and about 2 analyses a minute on Groq's free tier (8K tokens/min). Empty to disable. |
+| `GROQ_MAX_TOKENS` | `2048` | Groq counts prompt + this against the per-minute limit; an analysis uses about 1K. |
 | `PINECONE_API_KEY` | | Optional. Enables hybrid retrieval (vectors + keywords). Empty means keywords only. |
 | `PINECONE_INDEX` | `nyayalens-legal` | Serverless, cosine; the dimension follows the model (1024). |
 | `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | Pinecone-hosted embedding model. No model runs on the API server. |

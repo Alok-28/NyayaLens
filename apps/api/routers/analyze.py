@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import time
 import uuid
 from collections.abc import AsyncGenerator
@@ -39,6 +40,7 @@ from apps.api.models.schemas import (
 )
 from apps.api.services.cache import CacheService
 from apps.api.services.jurisdiction import JurisdictionResult, detect_jurisdiction
+from apps.api.services.llm_client import LLMRateLimitedError
 from apps.api.services.prompts import applicable_code
 from apps.api.services.rate_limit import get_rate_limiter
 from apps.api.services.reasoning import run_reasoning
@@ -91,6 +93,23 @@ async def _rate_limited(request: Request, settings: Settings) -> JSONResponse | 
                     f"Try again in about {minutes} minute{'s' if minutes != 1 else ''}."
                 ),
                 suggestions=["Wait for the limit to reset", "Refine an existing case instead"],
+            )
+        ).model_dump(),
+    )
+
+
+def _llm_busy(error: LLMRateLimitedError) -> JSONResponse:
+    """503 when Groq's own usage limits are hit (shared by all visitors)."""
+    seconds = error.retry_after
+    wait = f"{seconds} seconds" if seconds < 90 else f"about {math.ceil(seconds / 60)} minutes"
+    return JSONResponse(
+        status_code=503,
+        headers={"Retry-After": str(seconds)},
+        content=ErrorResponse(
+            detail=ErrorDetail(
+                error=ErrorCode.RATE_LIMITED,
+                message=f"The AI model is busy right now. Try again in {wait}.",
+                suggestions=["Wait a moment and analyze again"],
             )
         ).model_dump(),
     )
@@ -339,7 +358,9 @@ async def _run_pipeline(
     metadata["model_version"] = reasoning_meta.get("model")
 
     # ── 5. Cache set ────────────────────────
-    await cache.set(body.case_text, cache_location, analysis)
+    # A partial analysis (the model failed) must not be served from the cache later.
+    if not reasoning_meta.get("partial_response"):
+        await cache.set(body.case_text, cache_location, analysis)
 
     # ── 6. Persistence ─────────────────────
     case_id = await _save_case(
@@ -450,6 +471,11 @@ async def _stream_analysis(
             ),
         }
 
+    except LLMRateLimitedError as e:
+        yield {
+            "event": "error",
+            "data": json.dumps({"error": "RATE_LIMITED", "retry_after": e.retry_after}),
+        }
     except Exception as e:
         logger.exception("Streaming analysis failed")
         yield {
@@ -516,6 +542,9 @@ async def analyze_case(
             from_cache=result.get("from_cache", False),
         )
         return response
+
+    except LLMRateLimitedError as e:
+        return _llm_busy(e)
 
     except TimeoutError:
         return JSONResponse(
@@ -699,6 +728,9 @@ async def refine_case(
 
         return response
 
+    except LLMRateLimitedError as e:
+        return _llm_busy(e)
+
     except Exception as e:
         logger.exception("Refinement failed: %s", e)
         return JSONResponse(
@@ -721,16 +753,47 @@ async def refine_case(
 @router.post(
     "/detect-jurisdiction",
     summary="Quick jurisdiction detection for real-time UI",
-    description="Fast keyword-based detection — returns matched sections as badges.",
+    description=(
+        "Live 'Likely sections' badges: keyword matches, then Pinecone vector "
+        "matches for narratives that use none of the keywords."
+    ),
 )
 async def detect_jurisdiction_endpoint(
     body: dict,
+    request: Request,
 ):
     """Returns jurisdiction badges as user types (PRD §7.1 micro-interaction)."""
-    from apps.api.services.jurisdiction import ipc_conversions, quick_detect
+    from apps.api.services.jurisdiction import (
+        MAX_BADGES,
+        badge_for,
+        ipc_conversions,
+        quick_detect,
+    )
+    from apps.api.services.law_catalog import all_laws
+    from apps.api.services.retrieval import vector_laws
 
     text = str(body.get("text", ""))[:5000]
     if len(text) < 10:
         return {"badges": [], "conversions": []}
 
-    return {"badges": quick_detect(text), "conversions": ipc_conversions(text)}
+    badges = quick_detect(text)
+    # Short fragments embed poorly; wait for a sentence before asking Pinecone.
+    if len(badges) < MAX_BADGES and len(text) >= LIVE_VECTOR_MIN_CHARS:
+        pinecone_index = getattr(request.app.state, "pinecone_index", None)
+        shown = {b["section"] for b in badges}
+        catalog = all_laws()
+        for law in await vector_laws(
+            text, pinecone_index, top_k=MAX_BADGES, timeout=LIVE_VECTOR_TIMEOUT
+        ):
+            if law.section_id in catalog and law.section_id not in shown:
+                badges.append(badge_for(catalog[law.section_id]))
+                shown.add(law.section_id)
+        badges = badges[:MAX_BADGES]
+
+    return {"badges": badges, "conversions": ipc_conversions(text)}
+
+
+# Live badges ask Pinecone only once the narrative is at least this long.
+LIVE_VECTOR_MIN_CHARS = 30
+# Covers the embed call plus the search, even on a connection that went cold.
+LIVE_VECTOR_TIMEOUT = 5.0

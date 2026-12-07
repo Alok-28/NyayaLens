@@ -68,10 +68,14 @@ export default function Home() {
 
   // Ref for debouncing jurisdiction detection
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // Live detection can take up to a second (vector search), so an older reply
+  // may arrive after a newer one; only the latest request may update the badges.
+  const detectSeq = useRef(0);
 
   useEffect(() => {
     // Debounce jurisdiction detect to avoid spamming the API
     if (caseText.length < 15) {
+      detectSeq.current += 1;
       setBadges([]);
       setConversions([]);
       return;
@@ -80,13 +84,14 @@ export default function Home() {
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
 
     timeoutRef.current = setTimeout(async () => {
+      const seq = ++detectSeq.current;
       try {
         const res = await fetch('/api/proxy/detect-jurisdiction', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: caseText }),
         });
-        if (res.ok) {
+        if (res.ok && seq === detectSeq.current) {
           const data = await res.json();
           setBadges(data.badges || []);
           setConversions(data.conversions || []);
@@ -133,7 +138,7 @@ export default function Home() {
       }
     } catch (err) {
       console.error(err);
-      setError('Could not reach the analysis service. Check that the API is running on port 8000.');
+      setError('Could not reach the analysis service. It may be waking up; try again in a minute.');
       setIsAnalyzing(false);
     }
   };

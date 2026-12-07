@@ -33,7 +33,13 @@ class Settings(BaseSettings):
     groq_model_fallback: str = "openai/gpt-oss-20b"  # override via GROQ_MODEL_FALLBACK
     groq_timeout_seconds: int = 30
     groq_temperature: float = 0.1
-    groq_max_tokens: int = 4096
+    # Groq counts prompt + max_tokens against the per-minute token limit (8K on
+    # the free tier), so this is sized to a real answer (about 1.5K), not 4K.
+    groq_max_tokens: int = 2048
+    # gpt-oss models think before answering; "low" roughly halves that thinking,
+    # which makes analyses faster and lets more fit in the token limits.
+    # Empty disables it (needed for models without reasoning).
+    groq_reasoning_effort: str = "low"
 
     # --- Pinecone (optional: without it, retrieval uses keyword matching) ---
     pinecone_api_key: str = ""
