@@ -14,19 +14,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# WITH_EMBEDDINGS=true adds sentence-transformers (and CPU-only PyTorch) for
-# Pinecone vector retrieval. The default image leaves them out: it is several
-# hundred MB smaller, needs far less memory and uses keyword retrieval.
-ARG WITH_EMBEDDINGS=false
-
-RUN pip install --upgrade pip && \
-    if [ "$WITH_EMBEDDINGS" = "true" ]; then \
-      pip install torch --index-url https://download.pytorch.org/whl/cpu; \
-    fi
+# No PyTorch or local model: embeddings come from Pinecone Inference.
+RUN pip install --upgrade pip
 
 COPY pyproject.toml README.md ./
 COPY apps/api ./apps/api
-RUN if [ "$WITH_EMBEDDINGS" = "true" ]; then pip install ".[embeddings]"; else pip install .; fi
+RUN pip install .
 
 # ── Runtime stage ─────────────────────────────
 FROM python:3.11-slim

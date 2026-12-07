@@ -38,8 +38,14 @@ class Settings(BaseSettings):
     # --- Pinecone (optional: without it, retrieval uses keyword matching) ---
     pinecone_api_key: str = ""
     pinecone_index: str = "nyayalens-legal"
-    pinecone_env: str = "us-east-1-aws"
-    pinecone_timeout_seconds: int = 2
+    # Embeddings come from Pinecone Inference, so no model runs on this server.
+    # The index dimension must match the model (llama-text-embed-v2: 1024).
+    pinecone_embed_model: str = "llama-text-embed-v2"
+    # Where the indexing script creates the index (serverless).
+    pinecone_cloud: str = "aws"
+    pinecone_region: str = "us-east-1"
+    # Covers both hosted calls (embed the query, then search), so it is above 2 s.
+    pinecone_timeout_seconds: float = 5.0
 
     # --- PostgreSQL (optional: without it, cases are kept in memory) ---
     database_url: str = ""

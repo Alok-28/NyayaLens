@@ -2,9 +2,10 @@
 RAG retrieval service — the core retrieval pipeline.
 
 Flow:
-  1. Check Redis cache
-  2. Embed query → query Pinecone with domain filter
-  3. Fallback to in-memory keyword search if Pinecone fails
+  1. Embed the query with Pinecone Inference and search the vector index
+  2. Merge in whole-word keyword matches (hybrid retrieval), so a section the
+     keywords clearly point at is never lost to a vector miss
+  3. If Pinecone is not configured, slow or failing, use keywords alone
   4. Return structured RetrievedLaw results
 
 Matches PRD §3.2, §3.3, §9.3 (fallback chain).
@@ -21,7 +22,7 @@ from typing import Any
 from apps.api.services.cache import CacheService
 from apps.api.services.embeddings import EmbeddingService, get_embedding_service
 from apps.api.services.fallback_store import keyword_search_scored
-from apps.api.services.law_catalog import LawRecord, all_laws
+from apps.api.services.law_catalog import LawRecord, all_laws, mentions_any
 from apps.api.services.pinecone_client import PineconeClient
 
 logger = logging.getLogger("nyayalens.retrieval")
@@ -29,6 +30,15 @@ logger = logging.getLogger("nyayalens.retrieval")
 # Score given to a section the user named explicitly ("IPC 420") but that
 # neither retriever ranked.
 EXPLICIT_REFERENCE_SCORE = 0.6
+
+# Keyword matches added to the vector results in hybrid mode, and the cap on
+# how many sections go into the prompt in total.
+HYBRID_KEYWORD_EXTRA = 3
+
+# Vector matches below either bar are dropped as noise: an absolute floor, and a
+# share of the best match's score (cosine similarity, llama-text-embed-v2).
+MIN_VECTOR_SCORE = 0.15
+RELATIVE_VECTOR_SCORE = 0.6
 
 
 @dataclass
@@ -86,7 +96,7 @@ class RetrievalService:
         pinecone_client: PineconeClient,
         embedding_service: EmbeddingService | None = None,
         cache_service: CacheService | None = None,
-        pinecone_timeout: float = 2.0,
+        pinecone_timeout: float = 5.0,
     ):
         self._pinecone = pinecone_client
         self._embeddings = embedding_service or get_embedding_service()
@@ -122,21 +132,25 @@ class RetrievalService:
             "fallback_used": False,
         }
 
-        # --- Attempt 1: Pinecone vector search ---
+        # --- Attempt 1: hybrid (Pinecone vectors + keywords) ---
         if self._pinecone.is_available:
             try:
-                results = await asyncio.wait_for(
-                    self._pinecone_search(query, domains, top_k),
+                vector_results = await asyncio.wait_for(
+                    self._pinecone_search(query, top_k),
                     timeout=self._timeout,
                 )
-                if results:
+                if vector_results:
+                    keyword_hits = keyword_search_scored(query, domains=domains, top_k=top_k)
+                    results = self._merge(vector_results, keyword_hits, top_k)
                     results = self._with_explicit(results, must_include)
-                    metadata["source"] = "pinecone"
+                    metadata["source"] = "hybrid"
+                    metadata["vector_count"] = len(vector_results)
                     metadata["count"] = len(results)
                     metadata["latency_ms"] = int((time.perf_counter() - start) * 1000)
                     logger.info(
-                        "Pinecone retrieval: %d results in %dms",
+                        "Hybrid retrieval: %d results (%d from vectors) in %dms",
                         len(results),
+                        len(vector_results),
                         metadata["latency_ms"],
                     )
                     return results, metadata
@@ -166,28 +180,19 @@ class RetrievalService:
         )
         return results, metadata
 
-    async def _pinecone_search(
-        self,
-        query: str,
-        domains: list[str] | None,
-        top_k: int,
-    ) -> list[RetrievedLaw]:
+    async def _pinecone_search(self, query: str, top_k: int) -> list[RetrievedLaw]:
         """
         Embed query → search Pinecone → parse results.
+
+        No domain filter: the domains come from keyword detection, and filtering
+        on them would hide exactly the semantic matches the vector search is for
+        ("took my phone and ran" has no theft keyword).
         """
-        # 1. Embed the query
         query_vector = await self._embeddings.encode_query(query)
 
-        # 2. Build domain filter
-        pc_filter: dict | None = None
-        if domains:
-            pc_filter = {"domain": {"$in": domains}}
-
-        # 3. Query Pinecone
         matches = await self._pinecone.query(
             vector=query_vector,
             top_k=top_k,
-            filter=pc_filter,
             include_metadata=True,
         )
 
@@ -200,9 +205,11 @@ class RetrievalService:
             meta = match.get("metadata", {})
             section_id = meta.get("section_id", match["id"])
             if section_id in catalog:
-                results.append(
-                    RetrievedLaw.from_record(catalog[section_id], match.get("score", 0.0))
-                )
+                law = catalog[section_id]
+                # Same rule as the keyword path: death-only sections need a death.
+                if law.requires_any and not mentions_any(query, law.requires_any):
+                    continue
+                results.append(RetrievedLaw.from_record(law, match.get("score", 0.0)))
                 continue
             results.append(
                 RetrievedLaw(
@@ -220,7 +227,41 @@ class RetrievalService:
                 )
             )
 
-        return results
+        return self._drop_weak(results)
+
+    @staticmethod
+    def _drop_weak(results: list[RetrievedLaw]) -> list[RetrievedLaw]:
+        """Keep vector matches that clear both MIN_VECTOR_SCORE and
+        RELATIVE_VECTOR_SCORE times the best match."""
+        if not results:
+            return results
+        best = max(r.score for r in results)
+        bar = max(MIN_VECTOR_SCORE, best * RELATIVE_VECTOR_SCORE)
+        return [r for r in results if r.score >= bar]
+
+    @staticmethod
+    def _merge(
+        vector_results: list[RetrievedLaw],
+        keyword_hits: list[tuple[LawRecord, float]],
+        top_k: int,
+    ) -> list[RetrievedLaw]:
+        """Every vector result, plus up to HYBRID_KEYWORD_EXTRA keyword-only matches.
+
+        Vector similarity and keyword scores are on different scales, so the
+        lists are not cut by score: all vector results stay, and the strongest
+        keyword matches the vectors missed are added. A section found both ways
+        keeps the higher score. The result is ordered best score first.
+        """
+        merged = {r.section_id: r for r in vector_results[:top_k]}
+        added = 0
+        for law, score in keyword_hits:
+            existing = merged.get(law.section_id)
+            if existing is not None:
+                existing.score = max(existing.score, score)
+            elif added < HYBRID_KEYWORD_EXTRA:
+                merged[law.section_id] = RetrievedLaw.from_record(law, score)
+                added += 1
+        return sorted(merged.values(), key=lambda r: r.score, reverse=True)
 
     @staticmethod
     def _with_explicit(
@@ -247,7 +288,7 @@ async def retrieve_laws(
     must_include: list[str] | None = None,
     pinecone_index: Any | None = None,
     redis_client: Any | None = None,
-    pinecone_timeout: float = 2.0,
+    pinecone_timeout: float = 5.0,
     cache_ttl: int = 3600,
 ) -> tuple[list[RetrievedLaw], dict[str, Any]]:
     """

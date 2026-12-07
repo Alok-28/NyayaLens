@@ -54,8 +54,8 @@ flowchart TD
     RL --> C{"Redis cache hit?<br/>text + location + date"}
     C -- yes --> R
     C -- no --> D["Detection<br/>whole-word keywords from laws.json<br/>IPC 420 → BNS 318(4)"]
-    D --> E["Pinecone top-5 by domain<br/>+ explicitly named sections"]
-    E -. "timeout 2 s or unavailable" .-> F["Keyword retrieval<br/>scored by hits, death-only sections gated"]
+    D --> E["Hybrid retrieval<br/>Pinecone top-5 (Pinecone Inference embeddings)<br/>+ up to 3 keyword-only matches<br/>+ explicitly named sections"]
+    E -. "timeout 5 s or unavailable" .-> F["Keyword retrieval<br/>scored by hits, death-only sections gated"]
     E --> P
     F --> P["Prompt: each section with IPC predecessor,<br/>change note, in-force status, applicable code"]
     P --> G["Groq: primary → fallback model, JSON only"]
@@ -70,7 +70,7 @@ flowchart TD
 | IPC ↔ BNS correspondence table (about 100 rows) | [`packages/legal-data/ipc_bns_map.json`](packages/legal-data/ipc_bns_map.json) |
 | Catalog, citation parser, conversions | [`apps/api/services/law_catalog.py`](apps/api/services/law_catalog.py) |
 | Detection and live badges | [`apps/api/services/jurisdiction.py`](apps/api/services/jurisdiction.py) |
-| Retrieval (Pinecone, keyword fallback) | [`retrieval.py`](apps/api/services/retrieval.py), [`fallback_store.py`](apps/api/services/fallback_store.py) |
+| Retrieval (hybrid Pinecone + keywords, keyword fallback) | [`retrieval.py`](apps/api/services/retrieval.py), [`fallback_store.py`](apps/api/services/fallback_store.py) |
 | Prompts and applicable-code logic | [`apps/api/services/prompts.py`](apps/api/services/prompts.py) |
 | Hallucination guard and citation correction | [`apps/api/services/validation.py`](apps/api/services/validation.py) |
 | Rate limiter | [`apps/api/services/rate_limit.py`](apps/api/services/rate_limit.py) |
@@ -83,7 +83,7 @@ flowchart TD
 | Frontend | Next.js 14 (App Router), React 18, TypeScript, CSS Modules, Geist |
 | API | FastAPI, Pydantic v2, Server-Sent Events |
 | LLM | Groq, JSON mode, primary and fallback models |
-| Retrieval | Pinecone + `all-MiniLM-L6-v2`, whole-word keyword fallback |
+| Retrieval | Hybrid: Pinecone vector search (embeddings by Pinecone Inference, `llama-text-embed-v2`) merged with whole-word keyword matching; keywords alone as fallback |
 | Storage / cache (optional) | PostgreSQL (SQLAlchemy async, Alembic), Redis |
 
 ## Getting started
@@ -107,8 +107,9 @@ Open <http://localhost:3000>. Click **Hit and run**, **Online fraud** or **Old I
 | --- | --- | --- |
 | `GROQ_API_KEY` | | Required. |
 | `GROQ_MODEL_PRIMARY` / `GROQ_MODEL_FALLBACK` | `openai/gpt-oss-120b` / `openai/gpt-oss-20b` | |
-| `PINECONE_API_KEY` | | Optional. Empty means keyword retrieval. Vector retrieval also needs `pip install -e ".[embeddings]"`. |
-| `PINECONE_INDEX` | `nyayalens-legal` | 384 dimensions, cosine. |
+| `PINECONE_API_KEY` | | Optional. Enables hybrid retrieval (vectors + keywords). Empty means keywords only. |
+| `PINECONE_INDEX` | `nyayalens-legal` | Serverless, cosine; the dimension follows the model (1024). |
+| `PINECONE_EMBED_MODEL` | `llama-text-embed-v2` | Pinecone-hosted embedding model. No model runs on the API server. |
 | `DATABASE_URL` | | Optional. Empty or unreachable means cases are kept in memory (the latest 500). Neon/Supabase URLs with `sslmode=require` work as given. |
 | `REDIS_URL` | `redis://localhost:6379/0` | Caching and shared rate-limit counts. |
 | `RATE_LIMIT_PER_HOUR` | `10` | Analyses plus refinements per client per hour. `0` disables. |
@@ -116,7 +117,7 @@ Open <http://localhost:3000>. Click **Hit and run**, **Online fraud** or **Old I
 | `PROXY_SECRET` | | Set the same random value on the API and the web app, so rate limits apply per visitor. |
 | `WEB_CONCURRENCY` | `1` | Docker image only: gunicorn workers. Raise it only with a database, since in-memory cases are per worker. |
 
-To build the Pinecone index from the bundled dataset, install the extra (`pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -e ".[embeddings]"`), then run `PYTHONPATH=. python packages/legal-data/embed_laws.py`. Build the API image with `--build-arg WITH_EMBEDDINGS=true` to use it in Docker. The `docker compose up --build` command runs everything.
+To build the Pinecone index from the bundled dataset, run `python packages/legal-data/embed_laws.py` once (it creates the index if needed; run it again after editing `laws.json`). The `docker compose up --build` command runs everything.
 
 ## Tests and checks
 
