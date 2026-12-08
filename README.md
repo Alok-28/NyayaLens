@@ -157,8 +157,6 @@ Section texts in `laws.json` follow the bare acts, condensed in places. Punishme
 
 NyayaLens is an educational project. Its output is AI-generated and is **not legal advice**. Consult a qualified lawyer about a real legal matter.
 
-## Credits and license
-
-NyayaLens began as a fork of [AndhaKaanun](https://github.com/ayushcody/andhakaanun) by Ayush Chougula, which provided the FastAPI and Next.js pipeline, the prosecution and defense prompt design, and the refinement loop. NyayaLens adds the BNS migration, the IPC ↔ BNS layer and converter, incident-date code selection, citation correction, dataset-backed punishment and bail details, whole-word and death-gated retrieval, rate limiting, and the redesign. See [CHANGES.md](CHANGES.md).
+## license
 
 Released under the [MIT License](LICENSE).
